@@ -6,7 +6,7 @@
 
     <groupId>gg.fotia</groupId>
     <artifactId>FotiaTags</artifactId>
-    <version>1.1.4</version>
+    <version>1.1.5</version>
     <packaging>jar</packaging>
 
     <name>FotiaTags</name>
@@ -40,6 +40,8 @@
     </repositories>
 
     <dependencies>
+        <dependency><groupId>gg.fotia</groupId><artifactId>translator-bridge</artifactId><version>1.0.0</version><scope>provided</scope></dependency>
+        <dependency><groupId>gg.fotia.vision</groupId><artifactId>fotiavision-api</artifactId><version>4.0.2</version><scope>provided</scope></dependency>
         <dependency><groupId>gg.fotia</groupId><artifactId>basictool-common</artifactId><version>1.0.0-SNAPSHOT</version><scope>provided</scope></dependency>
         <dependency>
             <groupId>gg.fotia</groupId><artifactId>FutureUI</artifactId><version>1.0.0</version>
@@ -134,7 +136,7 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
             </plugin>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version><executions><execution><id>basictool-optional-nick-bridge</id><phase>process-resources</phase><goals><goal>unpack</goal></goals><configuration><artifactItems><artifactItem><groupId>gg.fotia</groupId><artifactId>basictool-bridge</artifactId><version>1.0.0-SNAPSHOT</version><outputDirectory>${project.build.outputDirectory}</outputDirectory><includes>gg/fotia/basictool/bridge/**</includes><excludes>gg/fotia/basictool/bridge/profile/**</excludes><overWrite>true</overWrite></artifactItem></artifactItems></configuration></execution></executions></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version><executions><execution><id>basictool-optional-nick-bridge</id><phase>process-resources</phase><goals><goal>unpack</goal></goals><configuration><artifactItems><artifactItem><groupId>gg.fotia</groupId><artifactId>basictool-bridge</artifactId><version>1.0.0-SNAPSHOT</version><outputDirectory>${project.build.outputDirectory}</outputDirectory><includes>gg/fotia/basictool/bridge/**</includes><excludes>gg/fotia/basictool/bridge/profile/**</excludes><overWrite>true</overWrite></artifactItem><artifactItem><groupId>gg.fotia</groupId><artifactId>translator-bridge</artifactId><version>1.0.0</version><outputDirectory>${project.build.outputDirectory}</outputDirectory><includes>gg/fotia/translator/bridge/**</includes><overWrite>true</overWrite></artifactItem></artifactItems></configuration></execution></executions></plugin>
         </plugins>
     </build>
 

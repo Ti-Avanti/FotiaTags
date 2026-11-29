@@ -17,6 +17,12 @@ public final class ProfileTitleMenu implements TitleMenuService {
     private ProfileTitleMenu(FotiaTags plugin){this.plugin=plugin;}
     /** 返回当前实际佩戴称号的物品副本。 */
     public ItemStack equippedItem(Player player){return plugin.getMenuManager().equippedItem(player);}
+    @Override public String equippedName(Player player) { return plugin.getMenuManager().warehouse().equippedName(player); }
+    @Override public String equippedSuffix(Player player) {
+        var id = player.getUniqueId();
+        return plugin.getGradientManager().render(id, plugin.getTagManager().getCurrentSuffix(id),
+                gg.fotia.tags.gradient.GradientTarget.SUFFIX);
+    }
     /** 玩家称号缓存是否已加载。 */
     public boolean ready(Player player){return plugin.getTagManager().getPlayerData(player.getUniqueId())!=null;}
     /** 打开称号菜单。 */

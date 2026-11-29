@@ -228,6 +228,7 @@ public class TagEditorManager implements Listener {
             page = totalPages - 1;
         }
 
+        if (plugin.openVisionMenu(player, "editor-list", Integer.toString(page))) return;
         Inventory inventory = Bukkit.createInventory(
                 null,
                 listMenu.size(),
@@ -284,6 +285,7 @@ public class TagEditorManager implements Listener {
             return;
         }
 
+        if (plugin.openVisionMenu(player, "editor-tag", tagId)) return;
         Inventory inventory = Bukkit.createInventory(
                 null,
                 editMenu.size(),
@@ -304,6 +306,7 @@ public class TagEditorManager implements Listener {
     private void openConfirmDelete(Player player, String tagId) {
         Tag tag = plugin.getTagManager().getTag(tagId);
 
+        if (plugin.openVisionMenu(player, "editor-confirm-delete", tagId)) return;
         Inventory inventory = Bukkit.createInventory(
                 null,
                 deleteMenu.size(),
@@ -328,6 +331,7 @@ public class TagEditorManager implements Listener {
             return;
         }
 
+        if (plugin.openVisionMenu(player, "editor-particles", tagId)) return;
         Inventory inventory = Bukkit.createInventory(
                 null,
                 particlesMenu.size(),

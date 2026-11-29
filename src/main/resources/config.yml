@@ -12,6 +12,17 @@ database:
     database: minecraft
     username: root
     password: password
+    # 连接检测和重试配置，修改后重启插件生效；重连与重试在数据库专用线程执行。
+    connection:
+      # 每次数据库操作前探测连接的超时（秒，1-30）。
+      validation-timeout-seconds: 2
+      # 新建连接及等待数据库响应的超时（毫秒），避免断网时无限等待。
+      connect-timeout-millis: 5000
+      socket-timeout-millis: 10000
+      # 连接异常时最多额外重试几次（0-5）；SQL 或权限错误不重试。
+      max-retries: 2
+      # 两次重试之间的等待（毫秒，0-5000）。
+      retry-delay-millis: 200
 
 # 通用设置
 settings:

@@ -160,11 +160,11 @@ public class CustomTagManager implements Listener {
     }
 
     public void openCustomMenu(Player player) {
-        if (plugin.getFutureMenus().open(player, "custom-tag", 0, "")) return;
         if (!enabled) {
             plugin.getMessageManager().send(player, "custom-tag-disabled");
             return;
         }
+        if (plugin.openExternalMenu(player, "custom-tag", 0, "")) return;
 
         CustomTagDraft draft = getDraft(player);
         boolean purchased = hasReachedMaxOwned(player);
@@ -175,11 +175,11 @@ public class CustomTagManager implements Listener {
     }
 
     public void openIconMenu(Player player) {
-        if (plugin.getFutureMenus().open(player, "custom-tag-icons", 0, "")) return;
         if (!enabled) {
             plugin.getMessageManager().send(player, "custom-tag-disabled");
             return;
         }
+        if (plugin.openExternalMenu(player, "custom-tag-icons", 0, "")) return;
 
         CustomTagDraft draft = getDraft(player);
         boolean purchased = hasReachedMaxOwned(player);

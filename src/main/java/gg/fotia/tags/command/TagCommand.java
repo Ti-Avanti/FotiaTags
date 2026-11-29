@@ -57,6 +57,10 @@ public class TagCommand implements CommandExecutor, TabCompleter {
             case "set" -> handleSet(sender, args);
             case "list" -> handleList(sender, args);
             case "menu" -> handleMenu(sender);
+            case "warehouse" -> {
+                if (sender instanceof Player player && args.length == 4)
+                    plugin.getMenuManager().warehouse().act(player, args[1], args[2], args[3]);
+            }
             case "custom" -> handleCustom(sender);
             case "reload" -> handleReload(sender);
             case "export" -> handleExport(sender);

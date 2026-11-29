@@ -30,6 +30,8 @@ import java.util.*;
 public class MenuManager implements Listener {
 
     private final FotiaTags plugin;
+    private final TitleWarehouse warehouse;
+    public TitleWarehouse warehouse() { return warehouse; }
     private final Map<UUID, MenuSession> openMenus = new HashMap<>();
     private final Set<UUID> reopeningMenus = new HashSet<>();
 
@@ -55,6 +57,7 @@ public class MenuManager implements Listener {
 
     public MenuManager(FotiaTags plugin) {
         this.plugin = plugin;
+        this.warehouse = new TitleWarehouse(plugin);
         Bukkit.getPluginManager().registerEvents(this, plugin);
     }
 
@@ -66,6 +69,11 @@ public class MenuManager implements Listener {
 
         YamlConfiguration config = YamlConfiguration.loadConfiguration(menuFile);
 
+        try (var defaults = plugin.getResource("menus/tag-select.yml")) {
+            var bundled = defaults == null ? new YamlConfiguration() : YamlConfiguration.loadConfiguration(
+                    new java.io.InputStreamReader(defaults, java.nio.charset.StandardCharsets.UTF_8));
+            warehouse.configure(config, bundled);
+        } catch (java.io.IOException error) { throw new IllegalStateException("读取称号菜单默认配置失败", error); }
         menuTitle = config.getString("title", "<!i>称号选择");
         menuSize = normalizeMenuSize(config.getInt("size", 54));
 
@@ -247,7 +255,7 @@ public class MenuManager implements Listener {
             return;
         }
 
-        if (plugin.getFutureMenus().open(player, "custom-tag-detail", page, customTagId)) return;
+        if (plugin.openExternalMenu(player, "custom-tag-detail", page, customTagId)) return;
         openActionMenu(player, customTagDetailMenu, customTag, page, "custom-detail");
     }
 
@@ -265,7 +273,7 @@ public class MenuManager implements Listener {
             return;
         }
 
-        if (plugin.getFutureMenus().open(player, "custom-tag-delete", page, customTagId)) return;
+        if (plugin.openExternalMenu(player, "custom-tag-delete", page, customTagId)) return;
         openActionMenu(player, customTagDeleteMenu, customTag, page, "custom-delete");
     }
 
@@ -467,7 +475,7 @@ public class MenuManager implements Listener {
     }
 
     public void openTagSelectMenu(Player player, int page) {
-        if (plugin.getFutureMenus().open(player, "tag-select", page, "")) return;
+        if (warehouse.open(player, page) || plugin.openExternalMenu(player, "tag-select", page, "")) return;
         PlayerTagData data = plugin.getTagManager().getPlayerData(player.getUniqueId());
         List<String> ownedTags = data != null ? data.getValidTags() : Collections.emptyList();
         String currentTag = data != null ? data.getCurrentTag() : null;

@@ -45,6 +45,7 @@ public class GradientMenuManager implements Listener {
         this.plugin = plugin;
         this.itemFactory = new GradientMenuItemFactory(plugin);
         this.purchaseService = new GradientPurchaseService(plugin);
+        if (Bukkit.getPluginManager().isPluginEnabled("FotiaVision")) GradientPanelItems.attach(plugin,itemFactory);
         Bukkit.getPluginManager().registerEvents(this, plugin);
         reload();
     }
@@ -66,10 +67,10 @@ public class GradientMenuManager implements Listener {
     }
 
     public void openStorage(Player player, int page) {
-        if (plugin.getFutureMenus().open(player, "gradient-storage", page, "")) return;
         if (!canOpen(player)) {
             return;
         }
+        if (plugin.openExternalMenu(player, "gradient-storage", page, "")) return;
         List<GradientEffect> effects = plugin.getGradientManager().getEffects().stream()
                 .filter(GradientEffect::enabled)
                 .filter(effect -> plugin.getGradientManager().owns(player.getUniqueId(), effect.id()))
@@ -78,10 +79,10 @@ public class GradientMenuManager implements Listener {
     }
 
     public void openShop(Player player, int page) {
-        if (plugin.getFutureMenus().open(player, "gradient-shop", page, "")) return;
         if (!canOpen(player)) {
             return;
         }
+        if (plugin.openExternalMenu(player, "gradient-shop", page, "")) return;
         List<GradientEffect> effects = plugin.getGradientManager().getEffects().stream()
                 .filter(GradientEffect::enabled)
                 .filter(effect -> effect.purchase().enabled())
@@ -96,7 +97,7 @@ public class GradientMenuManager implements Listener {
             openShop(player, shopPage);
             return;
         }
-        if (plugin.getFutureMenus().open(player, "gradient-purchase-confirm", shopPage, effect.id())) return;
+        if (plugin.openExternalMenu(player, "gradient-purchase-confirm", shopPage, effect.id())) return;
         openList(player, MenuType.CONFIRM, confirmMenu, List.of(effect), 0, effect.id(), shopPage);
     }
 
@@ -149,7 +150,13 @@ public class GradientMenuManager implements Listener {
                     effect, previewText, plugin.getGradientManager().getExpireTime(player.getUniqueId(), effect.id())));
         }
         String title = apply(menu.title(), common);
-        Inventory inventory = Bukkit.createInventory(null, menu.size(), TextComponentParser.parse(title));
+        var panel = new GradientPanelItems.Page(page,totalPages,perPage,effects.size());
+        if (type == MenuType.CONFIRM && !effects.isEmpty()) {
+            panel.confirmation = Map.of("effect_name", common.get("effect_name"), "effect_price", common.get("price"),
+                    "effect_duration", common.get("duration"), "effect_colors", common.get("colors"));
+        }
+        Inventory inventory = Bukkit.createInventory(panel, menu.size(), TextComponentParser.parse(title));
+        panel.inventory = inventory;
 
         renderLayout(inventory, menu, common);
         int start = page * perPage;
@@ -164,6 +171,8 @@ public class GradientMenuManager implements Listener {
             GradientMenuItem template = selected ? menu.selectedEffectItem() : menu.unselectedEffectItem();
             Map<String, String> placeholders = merge(common, itemFactory.effectPlaceholders(
                     effect, previewText, plugin.getGradientManager().getExpireTime(player.getUniqueId(), effect.id())));
+            panel.effects.put(menu.effectSlots().get(index), Map.of("sample", placeholders.getOrDefault("effect_preview",""),
+                    "price",placeholders.getOrDefault("price",""),"expiry",placeholders.getOrDefault("duration",""),"colors",String.join(",",effect.colors())));
             inventory.setItem(menu.effectSlots().get(index), itemFactory.createEffect(template, effect, placeholders, selected));
         }
 

@@ -29,7 +29,8 @@ public class PlayerDisplayManager implements Listener {
 
     private final FotiaTags plugin;
     private final Map<UUID, DisplaySnapshot> snapshots = new ConcurrentHashMap<>();
-    private DisplaySettings settings = DisplaySettings.disabled();
+    private volatile boolean fotiaChatEnabled;
+    private volatile DisplaySettings settings = DisplaySettings.disabled();
 
     public PlayerDisplayManager(FotiaTags plugin) {
         this.plugin = plugin;
@@ -38,6 +39,7 @@ public class PlayerDisplayManager implements Listener {
     }
 
     public void reload() {
+        this.fotiaChatEnabled = Bukkit.getPluginManager().isPluginEnabled("FotiaChat");
         this.settings = DisplaySettings.from(plugin.getConfigManager().getConfig());
         if (settings.enabled()) {
             refreshAll();
@@ -76,12 +78,6 @@ public class PlayerDisplayManager implements Listener {
         }
 
         DisplaySnapshot snapshot = DisplaySnapshot.from(plugin, player);
-        if (gg.fotia.basictool.bridge.PaperNickBridge.active("FotiaTags", player.getUniqueId())) {
-            snapshots.put(player.getUniqueId(), DisplaySnapshot.basic(player));
-            clearNameTag(player);
-            player.playerListName(gg.fotia.basictool.bridge.PaperNickBridge.component("FotiaTags", player, player.displayName()));
-            return;
-        }
         snapshots.put(player.getUniqueId(), snapshot);
 
         applyNameTag(player, snapshot);
@@ -121,17 +117,19 @@ public class PlayerDisplayManager implements Listener {
     }
 
     @EventHandler
+    public void onChatPluginEnabled(org.bukkit.event.server.PluginEnableEvent event) {
+        if ("FotiaChat".equalsIgnoreCase(event.getPlugin().getName())) fotiaChatEnabled = true;
+    }
+
+    @EventHandler
+    public void onChatPluginDisabled(org.bukkit.event.server.PluginDisableEvent event) {
+        if ("FotiaChat".equalsIgnoreCase(event.getPlugin().getName())) fotiaChatEnabled = false;
+    }
+
+    @EventHandler(ignoreCancelled = true)
     public void onAsyncChat(AsyncChatEvent event) {
-        if (gg.fotia.basictool.bridge.PaperNickBridge.active("FotiaTags", event.getPlayer().getUniqueId())) {
-            String anonymous = gg.fotia.basictool.bridge.PaperNickBridge.chatFormat("FotiaTags", event.getPlayer().getUniqueId(), "")
-                    .replace("{message}", "<nick_message>");
-            event.renderer((source, sourceName, message, viewer) -> net.kyori.adventure.text.minimessage.MiniMessage.miniMessage()
-                    .deserialize("<!i>" + LegacyColorConverter.convertToMiniMessage(anonymous),
-                            net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.component("nick_message", message)));
-            return;
-        }
         DisplaySettings currentSettings = this.settings;
-        if (!currentSettings.enabled() || !currentSettings.chatEnabled()) {
+        if (!currentSettings.enabled() || !currentSettings.chatEnabled() || fotiaChatEnabled) {
             return;
         }
 
@@ -140,7 +138,8 @@ public class PlayerDisplayManager implements Listener {
                 DisplaySnapshot.basic(event.getPlayer())
         );
         event.renderer((source, sourceDisplayName, message, viewer) ->
-                renderChat(currentSettings, snapshot, message));
+                renderChat(currentSettings, snapshot, message, gg.fotia.basictool.bridge.PaperNickBridge.nameForViewer(
+                        "FotiaTags", viewer instanceof Player recipient ? recipient.getUniqueId() : null, source.getUniqueId(), source.getName())));
     }
 
     private void applyNameTag(Player player, DisplaySnapshot snapshot) {
@@ -176,11 +175,19 @@ public class PlayerDisplayManager implements Listener {
             return;
         }
 
-        player.playerListName(parseText(snapshot.apply(settings.tabFormat())));
+        String format = settings.tabFormat();
+        if (gg.fotia.basictool.bridge.PaperNickBridge.supportsMarkedTabNames()) {
+            format = format.replace("{name}", "<ft_player_name/>").replace("{player}", "<ft_player_name/>");
+            player.playerListName(TextComponentParser.parse(snapshot.apply(format),
+                    net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.component("ft_player_name",
+                            gg.fotia.basictool.bridge.NameComponentColor.mark(snapshot.name()))));
+        } else {
+            player.playerListName(parseText(snapshot.apply(format)));
+        }
     }
 
-    private Component renderChat(DisplaySettings currentSettings, DisplaySnapshot snapshot, Component message) {
-        String format = LegacyColorConverter.convertToMiniMessage(snapshot.apply(currentSettings.chatFormat()));
+    private Component renderChat(DisplaySettings currentSettings, DisplaySnapshot snapshot, Component message, String visibleName) {
+        String format = LegacyColorConverter.convertToMiniMessage(snapshot.apply(currentSettings.chatFormat(), visibleName));
         if (!format.contains("{message}")) {
             return parseText(format).append(Component.space()).append(message);
         }
@@ -300,14 +307,16 @@ public class PlayerDisplayManager implements Listener {
             return new DisplaySnapshot(gg.fotia.basictool.bridge.PaperNickBridge.name("FotiaTags", player), "", "", "", "", "", "");
         }
 
-        private String apply(String format) {
+        private String apply(String format) { return apply(format, name); }
+
+        private String apply(String format, String visibleName) {
             if (format == null || format.isEmpty()) {
                 return "";
             }
 
             return format
-                    .replace("{name}", name)
-                    .replace("{player}", name)
+                    .replace("{name}", visibleName)
+                    .replace("{player}", visibleName)
                     .replace("{prefix}", prefix)
                     .replace("{suffix}", suffix)
                     .replace("{prefix2}", prefix2)

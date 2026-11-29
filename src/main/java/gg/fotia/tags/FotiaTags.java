@@ -181,6 +181,16 @@ public class FotiaTags extends JavaPlugin {
 
     public gg.fotia.tags.gui.TagMenuBridge getFutureMenus() { return futureMenus; }
 
+    public boolean openVisionMenu(org.bukkit.entity.Player player, String screen, String... arguments) {
+        return getServer().getPluginManager().isPluginEnabled("FotiaVision")
+                && gg.fotia.vision.api.FotiaVisionMenus.tryOpen(this, player, screen, arguments);
+    }
+
+    public boolean openExternalMenu(org.bukkit.entity.Player player, String screen, int page, String target) {
+        return openVisionMenu(player, screen, Integer.toString(page), target)
+                || futureMenus.open(player, screen, page, target);
+    }
+
     public static FotiaTags getInstance() {
         return instance;
     }

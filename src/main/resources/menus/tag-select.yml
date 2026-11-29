@@ -1,5 +1,28 @@
 # 玩家菜单显示引擎：inventory / futureui；未安装 FutureUI 时保留原菜单。
 ui-engine: inventory
+# FotiaVision 称号网格。每页最多 24 项，刷新间隔单位为 tick。
+vision:
+  page-size: 24
+  refresh-ticks: 40
+  # 已向玩家下发称号专用物品模型时可启用。关闭时，普通纸质称号使用下方徽章，其他材质保留原版物品预览。
+  use-item-models: false
+  # 自定义称号定义可把 ID 映射到 FotiaVision 语言目录中的键。玩家自己命名的称号保留原文。
+  # 示例：title-language-keys: {champion: records.titles.champion}
+  title-language-keys: {}
+  # 每一种徽章对应的称号 ID。未列出的纸质称号使用 tag，自定义称号使用 quill。
+  badges:
+    tag: [member]
+    shield: [helper, staff, mod]
+    crest: [admin, srmod, manager, titan]
+    crown: [owner, prince, king, gongjue]
+    laurel: [old, houjue, bojue]
+    gem: [vip, vipplus, zijue]
+    prism: [mvp, mvpplus, mvpplusplus]
+    star: [legend, famous]
+    ribbon: [master, nanjue]
+    pick: [builder, dev]
+    quill: [media, youtube, twitch, bilibili, discord, twitter, facebook, ins, tiktok]
+    flame: [hero]
 
 # 称号选择菜单配置
 

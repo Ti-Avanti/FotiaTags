@@ -646,6 +646,9 @@ public class PlayerTagAdminManager implements Listener {
     }
 
     private void openManagedInventory(Player player, Inventory inventory, MenuSession session) {
+        String screen = session.type() == MenuType.PLAYER_LIST ? "admin-player-list" : "admin-player-tags";
+        if (plugin.openVisionMenu(player, screen, Integer.toString(session.page()),
+                java.util.Objects.toString(session.targetUuid(), ""))) return;
         UUID uuid = player.getUniqueId();
         reopeningMenus.add(uuid);
         try {

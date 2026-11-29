@@ -30,6 +30,7 @@ repositories {
 }
 
 dependencies {
+    compileOnly 'gg.fotia.vision:fotiavision-api:3.4.3'
     compileOnly('gg.fotia:FutureUI:1.0.0') { transitive = false }
     compileOnly "io.papermc.paper:paper-api:${paperApiVersion}"
     basicToolBridge 'gg.fotia:basictool-bridge:1.0.0-SNAPSHOT'

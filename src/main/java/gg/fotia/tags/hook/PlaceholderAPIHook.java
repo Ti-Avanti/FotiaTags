@@ -49,6 +49,7 @@ public class PlaceholderAPIHook extends PlaceholderExpansion {
             return "";
         }
         if (gg.fotia.basictool.bridge.PaperNickBridge.active("FotiaTags", player.getUniqueId())
+                && !gg.fotia.basictool.bridge.PaperNickBridge.displaysDecorations(player.getUniqueId())
                 && java.util.Set.of("prefix", "suffix", "prefix2", "suffix2", "tag", "tag_name").contains(params.toLowerCase(java.util.Locale.ROOT))) return "";
 
         String result = switch (params.toLowerCase()) {
