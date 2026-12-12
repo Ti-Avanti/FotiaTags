@@ -101,6 +101,7 @@ public class FotiaTags extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (paymentManager != null) paymentManager.shutdown();
         if (targetTagService != null) targetTagService.close();
         if (levelRewards != null) try { levelRewards.close(); } catch (Exception error) { getLogger().warning(error.getClass().getSimpleName()); }
         futureMenus.close();

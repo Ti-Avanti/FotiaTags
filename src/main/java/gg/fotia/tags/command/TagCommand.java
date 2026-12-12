@@ -3,7 +3,7 @@ package gg.fotia.tags.command;
 import gg.fotia.tags.FotiaTags;
 import gg.fotia.tags.core.MessageManager;
 import gg.fotia.tags.gradient.GradientCommandHandler;
-import gg.fotia.tags.storage.PlayerProfile;
+import java.util.concurrent.CompletableFuture;
 import gg.fotia.tags.tag.PlayerTagData;
 import gg.fotia.tags.tag.Tag;
 import gg.fotia.tags.util.TimeUtil;
@@ -77,6 +77,20 @@ public class TagCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    private void afterSave(CommandSender sender, String name, CompletableFuture<Void> operation, Runnable success) {
+        operation.whenComplete((ignored, error) -> {
+            if (!plugin.isEnabled()) return;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (error != null) {
+                    plugin.getLogger().warning("Tag update failed for " + name + ": " + error);
+                    plugin.getMessageManager().send(sender, "admin-player-tags-save-failed", "player", name);
+                    return;
+                }
+                success.run();
+            });
+        });
+    }
+
     private void handleGive(CommandSender sender, String[] args) {
         if (!sender.hasPermission("fotiatags.admin.give")) {
             if (sender instanceof Player p) {
@@ -132,24 +146,24 @@ public class TagCommand implements CommandExecutor, TabCompleter {
         plugin.getDatabaseManager().savePlayerProfile(target.getUniqueId(), target.getName() != null ? target.getName() : playerName);
 
         // 给予称号
-        plugin.getTagManager().giveTag(target.getUniqueId(), tagId, duration);
-
-        String durationDisplay = plugin.getMessageManager().formatDuration(duration);
-        if (sender instanceof Player p) {
-            plugin.getMessageManager().send(p, "tag-given",
-                    MessageManager.of("player", playerName, "tag", tag.getDisplayName(), "duration", durationDisplay));
-        } else {
-            sender.sendMessage("Gave " + playerName + " tag " + tag.getDisplayName() + " for " + durationDisplay);
-        }
-
-        // 通知目标玩家
-        if (target.isOnline()) {
-            Player targetPlayer = target.getPlayer();
-            if (targetPlayer != null) {
-                plugin.getMessageManager().send(targetPlayer, "tag-received",
-                        MessageManager.of("tag", tag.getDisplayName(), "duration", durationDisplay));
+        afterSave(sender, playerName, plugin.getTagManager().giveTagAsync(target.getUniqueId(), tagId, duration), () -> {
+            String durationDisplay = plugin.getMessageManager().formatDuration(duration);
+            if (sender instanceof Player p) {
+                plugin.getMessageManager().send(p, "tag-given",
+                        MessageManager.of("player", playerName, "tag", tag.getDisplayName(), "duration", durationDisplay));
+            } else {
+                sender.sendMessage("Gave " + playerName + " tag " + tag.getDisplayName() + " for " + durationDisplay);
             }
-        }
+
+            // 通知目标玩家
+            if (target.isOnline()) {
+                Player targetPlayer = target.getPlayer();
+                if (targetPlayer != null) {
+                    plugin.getMessageManager().send(targetPlayer, "tag-received",
+                            MessageManager.of("tag", tag.getDisplayName(), "duration", durationDisplay));
+                }
+            }
+        });
     }
 
     private void handleRemove(CommandSender sender, String[] args) {
@@ -183,21 +197,21 @@ public class TagCommand implements CommandExecutor, TabCompleter {
         String tagName = tag != null ? tag.getDisplayName() : tagId;
 
         // 移除称号
-        plugin.getTagManager().removeTag(target.getUniqueId(), tagId);
-
-        if (sender instanceof Player p) {
-            plugin.getMessageManager().send(p, "tag-removed",
-                    MessageManager.of("player", playerName, "tag", tagName));
-        }
-
-        // 通知目标玩家
-        if (target.isOnline()) {
-            Player targetPlayer = target.getPlayer();
-            if (targetPlayer != null) {
-                plugin.getMessageManager().send(targetPlayer, "tag-lost",
-                        MessageManager.of("tag", tagName));
+        afterSave(sender, playerName, plugin.getTagManager().removeTagAsync(target.getUniqueId(), tagId), () -> {
+            if (sender instanceof Player p) {
+                plugin.getMessageManager().send(p, "tag-removed",
+                        MessageManager.of("player", playerName, "tag", tagName));
             }
-        }
+
+            // 通知目标玩家
+            if (target.isOnline()) {
+                Player targetPlayer = target.getPlayer();
+                if (targetPlayer != null && !plugin.getTagManager().getOwnedTags(target.getUniqueId()).contains(tagId)) {
+                    plugin.getMessageManager().send(targetPlayer, "tag-lost",
+                            MessageManager.of("tag", tagName));
+                }
+            }
+        });
     }
 
     private void handleSet(CommandSender sender, String[] args) {
@@ -228,12 +242,13 @@ public class TagCommand implements CommandExecutor, TabCompleter {
 
         // 检查是否清除称号
         if (tagId.equalsIgnoreCase("none") || tagId.equalsIgnoreCase("clear")) {
-            plugin.getTagManager().setCurrentTag(target.getUniqueId(), null);
-            if (sender instanceof Player p) {
-                plugin.getMessageManager().send(p, "tag-cleared",
-                        MessageManager.of("player", playerName));
-            }
-            plugin.getMessageManager().send(target, "your-tag-cleared");
+            afterSave(sender, playerName, plugin.getTagManager().setCurrentTagAsync(target.getUniqueId(), null), () -> {
+                if (sender instanceof Player p) {
+                    plugin.getMessageManager().send(p, "tag-cleared",
+                            MessageManager.of("player", playerName));
+                }
+                plugin.getMessageManager().send(target, "your-tag-cleared");
+            });
             return;
         }
 
@@ -247,15 +262,15 @@ public class TagCommand implements CommandExecutor, TabCompleter {
         }
 
         // 设置称号
-        plugin.getTagManager().setCurrentTag(target.getUniqueId(), tagId);
+        afterSave(sender, playerName, plugin.getTagManager().setCurrentTagAsync(target.getUniqueId(), tagId), () -> {
+            if (sender instanceof Player p) {
+                plugin.getMessageManager().send(p, "tag-set",
+                        MessageManager.of("player", playerName, "tag", tag.getDisplayName()));
+            }
 
-        if (sender instanceof Player p) {
-            plugin.getMessageManager().send(p, "tag-set",
-                    MessageManager.of("player", playerName, "tag", tag.getDisplayName()));
-        }
-
-        plugin.getMessageManager().send(target, "your-tag-set",
-                MessageManager.of("tag", tag.getDisplayName()));
+            plugin.getMessageManager().send(target, "your-tag-set",
+                    MessageManager.of("tag", tag.getDisplayName()));
+        });
     }
 
     private void handleList(CommandSender sender, String[] args) {
@@ -418,28 +433,19 @@ public class TagCommand implements CommandExecutor, TabCompleter {
                 return;
             }
         } else {
-            OfflinePlayer target = Bukkit.getOfflinePlayer(input);
-            if (target.hasPlayedBefore()) {
+            OfflinePlayer target = Bukkit.getOfflinePlayerIfCached(input);
+            if (target != null && target.hasPlayedBefore()) {
                 openPlayerAdminMenu(admin, target.getUniqueId(), target.getName() != null ? target.getName() : input);
                 return;
             }
         }
 
-        plugin.getDatabaseManager().loadPlayerProfiles()
-                .whenComplete((profiles, throwable) -> Bukkit.getScheduler().runTask(plugin, () -> {
-                    if (throwable != null) {
-                        plugin.getMessageManager().send(admin, "admin-player-list-load-failed");
-                        return;
-                    }
-
-                    PlayerProfile profile = findProfile(profiles, input, uuid);
-                    if (profile == null) {
-                        plugin.getMessageManager().send(admin, "player-not-found",
-                                MessageManager.of("player", input));
-                        return;
-                    }
-
-                    openPlayerAdminMenu(admin, profile.uuid(), profile.displayName());
+        plugin.getDatabaseManager().findPlayerId(uuid == null ? input : uuid.toString())
+                .whenComplete((found, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (!admin.isOnline()) return;
+                    if (error != null) plugin.getMessageManager().send(admin, "admin-player-list-load-failed");
+                    else if (found.isEmpty()) plugin.getMessageManager().send(admin, "player-not-found", "player", input);
+                    else plugin.getPlayerTagAdminManager().openPlayerTags(admin, found.get(), input);
                 }));
     }
 
@@ -454,19 +460,6 @@ public class TagCommand implements CommandExecutor, TabCompleter {
         } catch (IllegalArgumentException ignored) {
             return null;
         }
-    }
-
-    private PlayerProfile findProfile(List<PlayerProfile> profiles, String input, UUID uuid) {
-        String normalizedInput = input.toLowerCase(Locale.ROOT);
-        for (PlayerProfile profile : profiles) {
-            if (uuid != null && profile.uuid().equals(uuid)) {
-                return profile;
-            }
-            if (profile.displayName().toLowerCase(Locale.ROOT).equals(normalizedInput)) {
-                return profile;
-            }
-        }
-        return null;
     }
 
     private void handleExport(CommandSender sender) {

@@ -1,6 +1,7 @@
 package gg.fotia.tags.gui;
 
 import gg.fotia.tags.FotiaTags;
+import gg.fotia.tags.storage.PaymentOrder;
 import gg.fotia.tags.core.MessageManager;
 import gg.fotia.tags.hook.PaymentManager;
 import gg.fotia.tags.tag.CustomTag;
@@ -742,60 +743,70 @@ public class CustomTagManager implements Listener {
                     MessageManager.of("price", plugin.getPaymentManager().getPriceText(snapshot)));
             return;
         }
-        if (!plugin.getPaymentManager().withdraw(player, snapshot)) {
-            purchaseOperations.release(playerId);
-            plugin.getMessageManager().send(player, "custom-tag-purchase-failed");
-            return;
-        }
-
-        persistCustomTag(player, customTag, redraw);
+        if ("playerpoints".equals(snapshot.provider())) customTag.setPaymentProvider("playerpoints-order");
+        UUID order = tagOrder(playerId, customTag);
+        plugin.getPaymentManager().charge(player, snapshot, order).whenComplete((paid, error) -> {
+            if (error != null || !Boolean.TRUE.equals(paid)) {
+                purchaseOperations.release(playerId);
+                if (player.isOnline()) plugin.getMessageManager().send(player, "custom-tag-purchase-failed");
+                return;
+            }
+            persistCustomTag(player, customTag, redraw);
+        });
     }
 
-    private void persistCustomTag(Player player, CustomTag customTag, Runnable redraw) {
-        UUID playerId = player.getUniqueId();
+    private static UUID tagOrder(UUID player, CustomTag tag) {
+        return UUID.nameUUIDFromBytes(("FotiaTags/" + player + "/" + tag.getId()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void persistCustomTag(Player player, CustomTag tag, Runnable redraw) {
+        UUID id = player.getUniqueId();
         try {
-            plugin.getDatabaseManager().saveCustomTag(playerId, customTag)
-                    .whenComplete((ignored, throwable) -> Bukkit.getScheduler().runTask(plugin, () -> {
+            UUID order = tag.getPurchasePrice() > 0 ? tagOrder(id, tag) : null;
+            plugin.getDatabaseManager().orders().deliverTag(order, id, tag).whenComplete((ignored, error) ->
+                    Bukkit.getScheduler().runTask(plugin, () -> {
                         try {
-                            if (throwable != null) {
-                                boolean refunded = plugin.getPaymentManager().refund(
-                                        player, customTag.getPaymentProvider(), customTag.getPurchasePrice());
-                                plugin.getLogger().severe("Failed to save custom tag " + customTag.getId()
-                                        + " for " + playerId + ": " + throwable.getMessage());
-                                if (player.isOnline()) {
-                                    plugin.getMessageManager().send(player, "custom-tag-purchase-failed");
-                                    if (!refunded) {
-                                        plugin.getMessageManager().send(player, "custom-tag-refund-failed");
-                                    }
-                                    redraw.run();
-                                }
-                                if (!refunded) {
-                                    plugin.getLogger().severe("Failed to refund " + customTag.getPurchasePrice()
-                                            + " via " + customTag.getPaymentProvider() + " to " + playerId);
-                                }
+                            if (error != null) {
+                                failedSave(player, tag, error);
                                 return;
                             }
-
-                            plugin.getTagManager().updateCustomTag(playerId, customTag);
-                            drafts.remove(playerId);
-                            if (player.isOnline()) {
-                                plugin.getMessageManager().send(player, "custom-tag-created");
-                                redraw.run();
-                            }
+                            plugin.getTagManager().updateCustomTag(id, tag);
+                            drafts.remove(id);
+                            if (player.isOnline()) plugin.getMessageManager().send(player, "custom-tag-created");
                         } finally {
-                            purchaseOperations.release(playerId);
+                            purchaseOperations.release(id);
+                            if (player.isOnline()) redraw.run();
                         }
                     }));
-        } catch (RuntimeException exception) {
-            purchaseOperations.release(playerId);
-            boolean refunded = plugin.getPaymentManager().refund(
-                    player, customTag.getPaymentProvider(), customTag.getPurchasePrice());
-            plugin.getLogger().severe("Failed to start custom tag save for " + playerId + ": " + exception.getMessage());
-            plugin.getMessageManager().send(player, "custom-tag-purchase-failed");
-            if (!refunded) {
-                plugin.getMessageManager().send(player, "custom-tag-refund-failed");
-            }
+        } catch (RuntimeException error) {
+            purchaseOperations.release(id);
+            failedSave(player, tag, error);
         }
+    }
+
+    private void failedSave(Player player, CustomTag tag, Throwable failure) {
+        plugin.getLogger().severe("Failed to save custom tag " + tag.getId() + ": " + failure);
+        if (player.isOnline()) plugin.getMessageManager().send(player, "custom-tag-purchase-failed");
+        refundTag(player, tag, tag.getPurchasePrice(), false);
+    }
+
+    private static PaymentOrder refundOrder(UUID player, CustomTag tag, double amount) {
+        return new PaymentOrder(tagOrder(player, tag), player, tag.getPaymentProvider(), amount, !tag.hasPointsOrder());
+    }
+
+    private void refundTag(Player player, CustomTag tag, double amount, boolean notifySuccess) {
+        UUID order = tagOrder(player.getUniqueId(), tag);
+        var payments = plugin.getPaymentManager();
+        var result = notifySuccess ? payments.refundDeleted(refundOrder(player.getUniqueId(), tag, amount))
+                : payments.refund(player, tag.getPaymentProvider(), amount, order, !tag.hasPointsOrder());
+        result.whenComplete((ok, error) -> Bukkit.getScheduler().runTask(plugin, () -> {
+                    boolean refunded = error == null && Boolean.TRUE.equals(ok);
+                    if (!refunded) plugin.getLogger().severe("Failed to refund custom tag order " + order);
+                    if (player.isOnline() && (notifySuccess || !refunded)) {
+                        plugin.getMessageManager().send(player, refunded ? "custom-tag-refunded" : "custom-tag-refund-failed",
+                                MessageManager.of("amount", formatAmount(amount), "provider", tag.getPaymentProvider()));
+                    }
+                }));
     }
 
     /** 显示层读取草稿快照；所有编辑仍复用原文本验证和购买流程。 */
@@ -868,7 +879,8 @@ public class CustomTagManager implements Listener {
 
         double refundAmount = calculateRefundAmount(customTag);
         try {
-            plugin.getTagManager().removeCustomTagAsync(playerId, customTagId)
+            PaymentOrder refund = refundAmount > 0 ? refundOrder(playerId, customTag, refundAmount) : null;
+            plugin.getTagManager().removeCustomTagAsync(playerId, customTagId, refund)
                     .whenComplete((ignored, throwable) -> Bukkit.getScheduler().runTask(plugin, () -> {
                         try {
                             if (throwable != null) {
@@ -883,16 +895,7 @@ public class CustomTagManager implements Listener {
                                 plugin.getMessageManager().send(player, "custom-tag-deleted");
                             }
                             if (refundAmount > 0.0) {
-                                boolean refunded = plugin.getPaymentManager().refund(player, customTag.getPaymentProvider(), refundAmount);
-                                if (player.isOnline()) {
-                                    plugin.getMessageManager().send(player,
-                                            refunded ? "custom-tag-refunded" : "custom-tag-refund-failed",
-                                            MessageManager.of("amount", formatAmount(refundAmount), "provider", customTag.getPaymentProvider()));
-                                }
-                                if (!refunded) {
-                                    plugin.getLogger().severe("Failed to refund deleted custom tag " + customTagId
-                                            + " to " + playerId);
-                                }
+                                refundTag(player, customTag, refundAmount, true);
                             }
                             if (player.isOnline()) {
                                 runCallback(afterSuccess);
@@ -913,7 +916,8 @@ public class CustomTagManager implements Listener {
         if (!refundEnabled || refundPercent <= 0.0 || customTag == null) {
             return 0.0;
         }
-        return customTag.getPurchasePrice() * refundPercent / 100.0;
+        double amount = customTag.getPurchasePrice() * refundPercent / 100.0;
+        return "playerpoints".equalsIgnoreCase(customTag.getPaymentProvider()) ? Math.floor(amount) : amount;
     }
 
     private String formatAmount(double amount) {

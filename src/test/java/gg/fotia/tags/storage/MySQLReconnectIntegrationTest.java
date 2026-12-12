@@ -174,6 +174,47 @@ class MySQLReconnectIntegrationTest {
         }
     }
 
+    @Test
+    void oldTimerCannotRevokeRenewalOrAnotherSource() throws Exception {
+        long old = System.currentTimeMillis() - 1;
+        manager.addPlayerTag(player, "vip", old).get();
+        manager.setSelectedTag(player, "vip").get();
+        manager.addPlayerTag(player, "vip", -1).get();
+        assertEquals(DatabaseManager.ExpiryResult.CHANGED, manager.expireTag(player, "vip", old).get());
+        assertEquals("vip", manager.loadPlayerData(player).get().getCurrentTag());
+
+        manager.applyLevelReward(player, "basictool:reward:test", "vip", 0, 1, false).get();
+        manager.addPlayerTag(player, "vip", old).get();
+        assertEquals(DatabaseManager.ExpiryResult.STILL_OWNED, manager.expireTag(player, "vip", old).get());
+        var fetched = manager.loadPlayers(java.util.List.of(player, UUID.randomUUID())).get();
+        assertEquals(2, fetched.size());
+        assertEquals("vip", fetched.get(player).getCurrentTag());
+        assertTrue(fetched.get(player).getOwnedTags().isEmpty());
+        assertEquals(-1, fetched.get(player).getTagExpireTime("vip"));
+        manager.addPlayerTag(player, "vip", -1).get();
+        manager.removePlayerTag(player, "vip").get();
+        assertEquals("vip", manager.loadPlayerData(player).get().getCurrentTag());
+    }
+
+    @Test
+    void failedDeliveryRetainsOrderAndSuccessfulDeliveryExcludesRefund() throws Exception {
+        var store = manager.orders();
+        var order = new PaymentOrder(UUID.randomUUID(), player, "playerpoints", 500, false);
+        store.prepare(order).get();
+        assertTrue(store.move(order.id(), OrderStore.State.CHARGING, OrderStore.State.PAID).get());
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> store.deliverEffect(order.id(), player, null, -1).get());
+        assertTrue(store.overdue(Long.MAX_VALUE).get().stream().anyMatch(p -> p.order().equals(order)));
+        var tag = new CustomTag("custom:test", "A", "", "icon", "", "playerpoints-order", 500);
+        store.deliverTag(order.id(), player, tag).get();
+        assertFalse(store.move(order.id(), OrderStore.State.PAID, OrderStore.State.REFUNDING).get());
+        assertTrue(manager.loadPlayerData(player).get().getCustomTag().hasPointsOrder());
+        store.deleteTag(player, tag.getId(), order).get();
+        assertTrue(store.move(order.id(), OrderStore.State.REFUND, OrderStore.State.REFUNDING).get());
+        assertFalse(store.move(order.id(), OrderStore.State.REFUND, OrderStore.State.REFUNDING).get());
+        assertTrue(store.finish(order.id(), OrderStore.State.REFUNDING).get());
+    }
+
     private PlayerTagData data(String tag, String effect) {
         var data = new PlayerTagData(player);
         data.addTag(tag, -1);

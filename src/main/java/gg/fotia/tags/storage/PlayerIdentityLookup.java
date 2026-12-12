@@ -9,9 +9,14 @@ import java.util.UUID;
 final class PlayerIdentityLookup {
     private PlayerIdentityLookup() {}
 
+    static String nameKey(Connection connection) throws SQLException {
+        return connection.getMetaData().getDatabaseProductName().equalsIgnoreCase("SQLite")
+                ? "LOWER(player_name)" : "player_name_key";
+    }
+
     static Optional<UUID> find(Connection connection, String identity) throws SQLException {
         boolean uuid = identity.length() == 36;
-        String condition = uuid ? "uuid = ?" : "LOWER(player_name) = LOWER(?)";
+        String condition = uuid ? "uuid = ?" : nameKey(connection) + " = LOWER(?)";
         try (var statement = connection.prepareStatement(
                 "SELECT uuid FROM fotiatags_players WHERE " + condition + " LIMIT 2")) {
             statement.setString(1, identity);

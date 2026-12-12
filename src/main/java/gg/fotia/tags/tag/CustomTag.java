@@ -65,8 +65,11 @@ public class CustomTag {
     }
 
     public String getPaymentProvider() {
-        return paymentProvider != null ? paymentProvider : "";
+        return hasPointsOrder() ? "playerpoints" : storedPaymentProvider();
     }
+
+    public String storedPaymentProvider() { return paymentProvider != null ? paymentProvider : ""; }
+    public boolean hasPointsOrder() { return "playerpoints-order".equals(paymentProvider); }
 
     public void setPaymentProvider(String paymentProvider) {
         this.paymentProvider = paymentProvider;
@@ -78,6 +81,14 @@ public class CustomTag {
 
     public void setPurchasePrice(double purchasePrice) {
         this.purchasePrice = purchasePrice;
+    }
+
+    boolean sameContent(CustomTag other) {
+        return other != null && getId().equals(other.getId()) && getPrefix().equals(other.getPrefix())
+                && getSuffix().equals(other.getSuffix()) && getIconId().equals(other.getIconId())
+                && getParticleEffect().equals(other.getParticleEffect())
+                && storedPaymentProvider().equals(other.storedPaymentProvider())
+                && Double.compare(getPurchasePrice(), other.getPurchasePrice()) == 0;
     }
 
     public boolean isComplete() {

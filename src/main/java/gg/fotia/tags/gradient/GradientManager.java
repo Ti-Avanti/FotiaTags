@@ -33,12 +33,14 @@ public class GradientManager {
         updateIntervalTicks = Math.max(1,
                 plugin.getConfigManager().getConfig().getInt("dynamic-gradients.update-interval-ticks", 4));
         restartAnimationTask();
+        if (enabled) for (Player player : Bukkit.getOnlinePlayers()) track(player.getUniqueId());
         if (plugin.getPlayerDisplayManager() != null) {
             plugin.getPlayerDisplayManager().refreshAll();
         }
     }
 
     public void shutdown() {
+        activeAnimations.clear();
         if (animationTask != null) {
             animationTask.cancel();
             animationTask = null;
@@ -157,7 +159,8 @@ public class GradientManager {
 
         return plugin.getDatabaseManager().setSelectedGradientEffect(uuid, effect.id())
                 .thenCompose(ignored -> runSync(() -> {
-                    data.getGradientData().select(effect.id(), System.currentTimeMillis());
+                    PlayerTagData current = plugin.getTagManager().getPlayerData(uuid);
+                    if (current != null) current.getGradientData().select(effect.id(), System.currentTimeMillis());
                     refreshDisplay(uuid);
                 }))
                 .thenApply(ignored -> true);
@@ -194,36 +197,45 @@ public class GradientManager {
                 updateIntervalTicks, updateIntervalTicks);
     }
 
+    public void forget(UUID uuid) {
+        activeAnimations.remove(uuid);
+    }
+
+    public void track(UUID uuid) {
+        var data = plugin.getTagManager().getPlayerData(uuid);
+        if (enabled && data != null && data.getGradientData().configuredSelection() != null)
+            activeAnimations.add(uuid);
+        else forget(uuid);
+    }
+
     private void refreshActivePlayers() {
         long now = System.currentTimeMillis();
-        Set<UUID> onlinePlayers = new HashSet<>();
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            UUID uuid = player.getUniqueId();
-            onlinePlayers.add(uuid);
-            PlayerTagData data = plugin.getTagManager().getPlayerData(player.getUniqueId());
+        var it = activeAnimations.iterator();
+        while (it.hasNext()) {
+            UUID uuid = it.next();
+            var data = plugin.getTagManager().getPlayerData(uuid);
             if (data == null) {
+                it.remove();
                 continue;
             }
-            String configuredId = data.getGradientData().configuredSelection();
-            String selectedId = data.getGradientData().selectedEffect(now);
-            GradientEffect effect = registry.get(selectedId);
-            if (effect != null && effect.enabled()) {
-                activeAnimations.add(uuid);
-                refreshDisplay(uuid);
-            } else if (configuredId != null) {
-                data.getGradientData().clearSelection();
-                activeAnimations.remove(uuid);
-                plugin.getDatabaseManager().setSelectedGradientEffect(uuid, null);
-                refreshDisplay(uuid);
+            var effect = registry.get(data.getGradientData().selectedEffect(now));
+            if (effect == null || !effect.enabled()) {
+                it.remove();
+                // 只停止本服的动画，不能用旧快照清除其他服刚选择的效果。
+                plugin.getTagManager().publishSnapshot(uuid);
             }
+            renderFrame(uuid);
         }
-        activeAnimations.retainAll(onlinePlayers);
     }
 
     private void refreshDisplay(UUID uuid) {
-        if (plugin.getPlayerDisplayManager() != null) {
-            plugin.getPlayerDisplayManager().refreshPlayer(uuid);
-        }
+        track(uuid);
+        plugin.getTagManager().publishSnapshot(uuid);
+        renderFrame(uuid);
+    }
+
+    private void renderFrame(UUID uuid) {
+        if (plugin.getPlayerDisplayManager() != null) plugin.getPlayerDisplayManager().refreshPlayer(uuid);
     }
 
     private CompletableFuture<Void> runSync(Runnable task) {

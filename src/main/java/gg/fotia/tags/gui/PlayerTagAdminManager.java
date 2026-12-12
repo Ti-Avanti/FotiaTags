@@ -13,7 +13,6 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.enchantments.Enchantment;
@@ -32,10 +31,10 @@ import org.bukkit.persistence.PersistentDataType;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Comparator;
+import gg.fotia.tags.storage.DatabaseManager.ProfilePage;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -52,6 +51,12 @@ public class PlayerTagAdminManager implements Listener {
     private final NamespacedKey playerNameKey;
     private final NamespacedKey tagKey;
 
+    private final Map<Integer, CompletableFuture<ProfilePage>> pages = new HashMap<>();
+    private final Map<Integer, ProfilePage> cachedPages = new HashMap<>();
+    private long cacheUntil;
+    private long cacheMillis;
+    private final Map<UUID, Long> requests = new HashMap<>();
+    private long sequence;
     private PlayerListMenu playerListMenu;
     private PlayerTagMenu playerTagMenu;
 
@@ -66,8 +71,17 @@ public class PlayerTagAdminManager implements Listener {
     }
 
     public void reload() {
+        invalidateProfiles();
+        requests.clear();
+        cacheMillis = Math.max(0, Math.min(30, plugin.getConfigManager().getConfig()
+                .getInt("settings.admin-page-cache-seconds", 3))) * 1000L;
         this.playerListMenu = loadPlayerListMenu();
         this.playerTagMenu = loadPlayerTagMenu();
+    }
+
+    public void invalidateProfiles() {
+        pages.clear();
+        cachedPages.clear();
     }
 
     public void openPlayerList(Player admin) {
@@ -75,14 +89,32 @@ public class PlayerTagAdminManager implements Listener {
     }
 
     public void openPlayerList(Player admin, int page) {
-        plugin.getDatabaseManager().loadPlayerProfiles()
-                .whenComplete((profiles, throwable) -> runSync(() -> {
-                    if (throwable != null) {
-                        plugin.getMessageManager().send(admin, "admin-player-list-load-failed");
-                        return;
-                    }
-                    openPlayerListLoaded(admin, mergeOnlineProfiles(profiles), page);
-                }));
+        int index = Math.max(0, page);
+        long now = System.currentTimeMillis();
+        if (now >= cacheUntil) {
+            cachedPages.clear();
+            cacheUntil = now + cacheMillis;
+        }
+        var cached = cachedPages.get(index);
+        if (cached != null) {
+            requests.remove(admin.getUniqueId());
+            openPlayerListLoaded(admin, cached);
+            return;
+        }
+        long request = ++sequence;
+        requests.put(admin.getUniqueId(), request);
+        var result = pages.computeIfAbsent(index, key -> plugin.getDatabaseManager()
+                .profilePage(key, Math.max(1, playerListMenu.playerSlots().size())));
+        result.whenComplete((loaded, failure) -> runSync(() -> {
+            if (pages.remove(index, result) && failure == null && cacheMillis > 0 && cachedPages.size() < 32)
+                cachedPages.put(index, loaded);
+            if (!requests.remove(admin.getUniqueId(), request) || !admin.isOnline()) return;
+            if (failure != null) {
+                plugin.getMessageManager().send(admin, "admin-player-list-load-failed");
+                return;
+            }
+            openPlayerListLoaded(admin, loaded);
+        }));
     }
 
     public void openPlayerTags(Player admin, UUID targetUuid, String targetName) {
@@ -90,8 +122,11 @@ public class PlayerTagAdminManager implements Listener {
     }
 
     public void openPlayerTags(Player admin, UUID targetUuid, String targetName, int page) {
+        long request = ++sequence;
+        requests.put(admin.getUniqueId(), request);
         plugin.getDatabaseManager().loadPlayerData(targetUuid)
                 .whenComplete((data, throwable) -> runSync(() -> {
+                    if (!requests.remove(admin.getUniqueId(), request) || !admin.isOnline()) return;
                     if (throwable != null) {
                         plugin.getMessageManager().send(admin, "admin-player-tags-load-failed",
                                 MessageManager.of("player", targetName));
@@ -101,50 +136,16 @@ public class PlayerTagAdminManager implements Listener {
                 }));
     }
 
-    private List<PlayerProfile> mergeOnlineProfiles(List<PlayerProfile> loadedProfiles) {
-        Map<UUID, PlayerProfile> profiles = new LinkedHashMap<>();
-        for (PlayerProfile profile : loadedProfiles) {
-            profiles.put(profile.uuid(), profile);
-        }
-
-        for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
-            UUID uuid = onlinePlayer.getUniqueId();
-            plugin.getDatabaseManager().savePlayerProfile(uuid, onlinePlayer.getName());
-            PlayerProfile existing = profiles.get(uuid);
-            if (existing != null) {
-                profiles.put(uuid, new PlayerProfile(uuid, onlinePlayer.getName(), existing.currentTag(),
-                        existing.ownedTagCount(), existing.hasCustomTag()));
-                continue;
-            }
-
-            PlayerTagData data = plugin.getTagManager().getPlayerData(uuid);
-            profiles.put(uuid, new PlayerProfile(
-                    uuid,
-                    onlinePlayer.getName(),
-                    data != null ? data.getCurrentTag() : null,
-                    data != null ? data.getValidTags().size() : 0,
-                    data != null && data.hasCustomTag()
-            ));
-        }
-
-        return profiles.values().stream()
-                .sorted(Comparator.comparing(profile -> profile.displayName().toLowerCase()))
-                .toList();
-    }
-
-    private void openPlayerListLoaded(Player admin, List<PlayerProfile> profiles, int page) {
-        int totalItems = profiles.size();
-        int itemsPerPage = Math.max(1, playerListMenu.playerSlots().size());
-        int totalPages = Math.max(1, (int) Math.ceil((double) totalItems / itemsPerPage));
-        int safePage = clampPage(page, totalPages);
-
+    private void openPlayerListLoaded(Player admin, ProfilePage loaded) {
+        var profiles = loaded.profiles();
+        int totalPages = loaded.pages();
+        int safePage = loaded.page();
         Map<String, String> placeholders = basePlaceholders(admin, safePage, totalPages);
         Inventory inventory = Bukkit.createInventory(null, playerListMenu.size(), parse(apply(placeholders, playerListMenu.title())));
         renderLayout(inventory, playerListMenu.layout(), playerListMenu.items(), placeholders);
 
-        int start = safePage * itemsPerPage;
         for (int i = 0; i < playerListMenu.playerSlots().size(); i++) {
-            int profileIndex = start + i;
+            int profileIndex = i;
             if (profileIndex >= profiles.size()) {
                 break;
             }
@@ -493,9 +494,11 @@ public class PlayerTagAdminManager implements Listener {
         }
 
         if (template.usePlayerHead() && meta instanceof SkullMeta skullMeta) {
-            OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(profile.uuid());
-            skullMeta.setOwningPlayer(offlinePlayer);
-            meta = skullMeta;
+            // 不为一页离线玩家发起大量皮肤请求，缓存未命中时使用默认头像。
+            Player online = Bukkit.getPlayer(profile.uuid());
+            var skin = online != null ? online.getPlayerProfile() : Bukkit.createProfileExact(profile.uuid(), profile.name());
+            if (online == null) skin.completeFromCache();
+            if (skin.hasTextures()) skullMeta.setPlayerProfile(skin);
         }
 
         Map<String, String> placeholders = new HashMap<>();

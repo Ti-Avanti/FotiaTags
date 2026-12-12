@@ -145,19 +145,28 @@ public class PlayerTagData {
         return effectiveExpiry(tagId);
     }
 
+    /** 供仅操作内存的调用方使用。跨服清理由数据库校验到期时间后重新加载。 */
     public List<String> checkAndRemoveExpiredTags() {
-        List<String> expiredTags = new ArrayList<>();
-        Iterator<Map.Entry<String, Long>> iterator = ownedTags.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<String, Long> entry = iterator.next();
-            if (entry.getValue() != -1 && System.currentTimeMillis() > entry.getValue()) {
-                expiredTags.add(entry.getKey());
-                iterator.remove();
-            }
-        }
-        if (currentTag != null && expiredTags.contains(currentTag)) {
-            currentTag = null;
-        }
-        return expiredTags;
+        long now = System.currentTimeMillis();
+        var expired = new ArrayList<String>();
+        ownedTags.forEach((id, deadline) -> {
+            if (deadline != -1 && deadline <= now) expired.add(id);
+        });
+        expired.forEach(this::removeTag);
+        return expired;
+    }
+
+    boolean sameContent(PlayerTagData other) {
+        return other != null && Objects.equals(currentTag, other.currentTag)
+                && ownedTags.equals(other.ownedTags) && externalTags.equals(other.externalTags)
+                && Objects.equals(gradientData.configuredSelection(), other.gradientData.configuredSelection())
+                && gradientData.ownedEffects().equals(other.gradientData.ownedEffects())
+                && customTags.size() == other.customTags.size()
+                && customTags.entrySet().stream().allMatch(entry ->
+                    entry.getValue().sameContent(other.customTags.get(entry.getKey())));
+    }
+
+    boolean hasExpiredReward(long now) {
+        return externalTags.values().stream().anyMatch(expiry -> expiry > 0 && expiry <= now);
     }
 }

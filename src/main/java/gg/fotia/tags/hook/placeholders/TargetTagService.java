@@ -24,6 +24,9 @@ public final class TargetTagService implements Listener, AutoCloseable {
     private final FotiaTags plugin;
     private final TargetTagSnapshotFactory snapshots;
     private final AtomicLong lastWarning = new AtomicLong();
+    private record Published(TagPlaceholderSnapshot snapshot, long expires) {}
+    private final java.util.concurrent.ConcurrentMap<UUID, Published> online = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<UUID> refreshing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile State state;
     private volatile boolean closed;
 
@@ -50,6 +53,34 @@ public final class TargetTagService implements Listener, AutoCloseable {
                 error -> warn(errorMessage, error), System::currentTimeMillis);
         var nested = new NestedTargetResolver(plugin, settings, error -> warn(errorMessage, error));
         state = new State(settings, cache, nested, errorMessage);
+        online.clear();
+        for (Player player : Bukkit.getOnlinePlayers()) publish(player.getUniqueId());
+    }
+
+    /** 由主线程在资料变更后发布。普通变量不依赖指定目标功能开关。 */
+    public void publish(UUID id) {
+        if (closed) return;
+        var data = plugin.getTagManager().getPlayerData(id);
+        if (data == null) {
+            online.remove(id);
+            return;
+        }
+        online.put(id, new Published(snapshots.capture(data, true),
+                System.currentTimeMillis() + state.settings().onlineTtl()));
+    }
+
+    public String self(String field, UUID id) {
+        long now = System.currentTimeMillis();
+        var current = online.get(id);
+        if (closed || current == null) return field.equals("count") ? "0" : "";
+        if (now >= current.expires() && refreshing.add(id)) {
+            onMain(() -> {
+                publish(id);
+                return true;
+            }).whenComplete((ok, error) -> refreshing.remove(id));
+            current = online.getOrDefault(id, current);
+        }
+        return current.snapshot().value(field, now);
     }
 
     /** 将大括号包裹的 PAPI 表达式解析为目标身份，直接玩家名及 UUID 无需二次解析。 */
@@ -130,6 +161,7 @@ public final class TargetTagService implements Listener, AutoCloseable {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
+        online.remove(event.getPlayer().getUniqueId());
         invalidate(event.getPlayer());
     }
 
@@ -151,6 +183,8 @@ public final class TargetTagService implements Listener, AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        online.clear();
+        refreshing.clear();
         state.cache().close();
         state.nested().close();
         HandlerList.unregisterAll(this);

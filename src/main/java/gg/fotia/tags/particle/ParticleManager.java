@@ -51,6 +51,7 @@ public class ParticleManager {
         loadSettings();
         loadEffects();
         restartTask();
+        refreshAll();
     }
 
     public void shutdown() {
@@ -62,12 +63,20 @@ public class ParticleManager {
         lastSpawnTicks.clear();
     }
 
-    public void refreshPlayer(UUID uuid) {
+    public void forget(UUID uuid) {
         lastSpawnTicks.remove(uuid);
+    }
+
+    public void refreshPlayer(UUID uuid) {
+        Player player = enabled ? Bukkit.getPlayer(uuid) : null;
+        ParticleEffect effect = player == null ? null : getCurrentEffect(player);
+        if (effect == null || !effect.enabled()) forget(uuid);
+        else lastSpawnTicks.put(uuid, Long.MIN_VALUE);
     }
 
     public void refreshAll() {
         lastSpawnTicks.clear();
+        if (enabled) for (Player player : Bukkit.getOnlinePlayers()) refreshPlayer(player.getUniqueId());
     }
 
     public ParticleEffect getEffect(String id) {
@@ -190,18 +199,18 @@ public class ParticleManager {
 
     private void tick() {
         tick++;
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            ParticleEffect effect = getCurrentEffect(player);
+        var active = lastSpawnTicks.entrySet().iterator();
+        while (active.hasNext()) {
+            var entry = active.next();
+            Player player = Bukkit.getPlayer(entry.getKey());
+            ParticleEffect effect = player == null ? null : getCurrentEffect(player);
             if (effect == null || !effect.enabled()) {
+                active.remove();
                 continue;
             }
-
-            long lastTick = lastSpawnTicks.getOrDefault(player.getUniqueId(), Long.MIN_VALUE);
-            if (lastTick != Long.MIN_VALUE && tick - lastTick < effect.intervalTicks()) {
-                continue;
-            }
-
-            lastSpawnTicks.put(player.getUniqueId(), tick);
+            long lastTick = entry.getValue();
+            if (lastTick != Long.MIN_VALUE && tick - lastTick < effect.intervalTicks()) continue;
+            entry.setValue(tick);
             spawn(player, effect);
         }
     }
@@ -250,7 +259,7 @@ public class ParticleManager {
             return List.of();
         }
         List<Player> viewers = new ArrayList<>();
-        for (Player viewer : world.getPlayers()) {
+        for (Player viewer : world.getNearbyPlayers(base, Math.sqrt(viewDistanceSquared))) {
             if (viewer.getLocation().distanceSquared(base) <= viewDistanceSquared) {
                 viewers.add(viewer);
             }

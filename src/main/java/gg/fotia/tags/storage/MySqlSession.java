@@ -11,9 +11,6 @@ final class MySqlSession implements AutoCloseable {
     @FunctionalInterface
     interface Connector { Connection open() throws SQLException; }
 
-    @FunctionalInterface
-    interface Work<T> { T run(Connection connection) throws SQLException; }
-
     private final Connector connector;
     private final MySqlConnectionSettings settings;
     private Connection connection;
@@ -24,7 +21,7 @@ final class MySqlSession implements AutoCloseable {
         this.settings = settings;
     }
 
-    synchronized <T> T execute(Work<T> work, boolean transaction, boolean retryable) throws SQLException {
+    synchronized <T> T execute(JdbcDatabase.Work<T> work, boolean transaction, boolean retryable) throws SQLException {
         SQLException firstFailure = null;
         for (int attempt = 0; ; attempt++) {
             if (closed) throw new SQLException("MySQL session is closed", "08003");
@@ -65,7 +62,7 @@ final class MySqlSession implements AutoCloseable {
         return connection;
     }
 
-    private <T> T inTransaction(Connection current, Work<T> work) throws SQLException {
+    private <T> T inTransaction(Connection current, JdbcDatabase.Work<T> work) throws SQLException {
         Throwable failure = null;
         try {
             current.setAutoCommit(false);

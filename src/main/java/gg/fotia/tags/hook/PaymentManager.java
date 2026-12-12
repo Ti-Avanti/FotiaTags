@@ -1,10 +1,15 @@
 package gg.fotia.tags.hook;
 
 import gg.fotia.tags.FotiaTags;
+import gg.fotia.tags.storage.PaymentOrder;
+import gg.fotia.tags.storage.OrderStore.State;
+import java.util.concurrent.Executor;
 import net.milkbowl.vault.economy.Economy;
 import org.black_ixx.playerpoints.PlayerPoints;
 import org.black_ixx.playerpoints.PlayerPointsAPI;
 import org.bukkit.Bukkit;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.RegisteredServiceProvider;
 
@@ -13,9 +18,13 @@ public class PaymentManager {
     private final FotiaTags plugin;
     private Economy economy;
     private PlayerPointsAPI playerPointsApi;
+    private final PaymentRecovery recovery;
+    private final Executor main;
 
     public PaymentManager(FotiaTags plugin) {
         this.plugin = plugin;
+        main = task -> Bukkit.getScheduler().runTask(plugin, task);
+        recovery = new PaymentRecovery(plugin, this, main);
         reload();
     }
 
@@ -33,6 +42,7 @@ public class PaymentManager {
         if (Bukkit.getPluginManager().getPlugin("PlayerPoints") instanceof PlayerPoints playerPoints) {
             this.playerPointsApi = playerPoints.getAPI();
         }
+        recovery.start();
     }
 
     public String getProvider() {
@@ -70,25 +80,33 @@ public class PaymentManager {
     public boolean hasEnough(Player player, PaymentSnapshot snapshot) {
         return switch (snapshot.provider()) {
             case "playerpoints" -> playerPointsApi != null
-                    && playerPointsApi.look(player.getUniqueId()) >= (int) Math.floor(snapshot.amount());
+                    && playerPointsApi.available(player.getUniqueId(), "FotiaTags") >= (int) Math.floor(snapshot.amount());
             case "vault" -> economy != null
                     && economy.has(player, snapshot.amount());
             default -> false;
         };
     }
 
-    public boolean withdraw(Player player) {
-        return withdraw(player, createSnapshot());
+    public CompletableFuture<Boolean> charge(Player player, PaymentSnapshot price, UUID id) {
+        if (price.amount() == 0) return CompletableFuture.completedFuture(true);
+        var order = new PaymentOrder(id, player.getUniqueId(), price.provider(), price.amount(), false);
+        var store = plugin.getDatabaseManager().orders();
+        return store.prepare(order).thenComposeAsync(ignored -> {
+            if (!player.isOnline() || !isAvailable(price)) return CompletableFuture.completedFuture(false);
+            if (order.vault()) {
+                return CompletableFuture.completedFuture(economy.withdrawPlayer(player, order.amount()).transactionSuccess());
+            }
+            return Points.charge(playerPointsApi, order.player(), id, (int) order.amount());
+        }, main).thenCompose(paid -> paid ? store.move(id, State.CHARGING, State.PAID)
+                : store.finish(id, State.CHARGING).thenApply(done -> false))
+                .handleAsync((ok, failure) -> {
+                    if (failure != null) plugin.getLogger().warning("Payment " + id + " requires reconciliation: " + failure);
+                    return failure == null && Boolean.TRUE.equals(ok);
+                }, main);
     }
 
-    public boolean withdraw(Player player, PaymentSnapshot snapshot) {
-        return switch (snapshot.provider()) {
-            case "playerpoints" -> playerPointsApi != null
-                    && playerPointsApi.take(player.getUniqueId(), (int) Math.floor(snapshot.amount()));
-            case "vault" -> economy != null
-                    && economy.withdrawPlayer(player, snapshot.amount()).transactionSuccess();
-            default -> false;
-        };
+    public void shutdown() {
+        recovery.stop();
     }
 
     public PaymentSnapshot createSnapshot() {
@@ -104,22 +122,49 @@ public class PaymentManager {
         return new PaymentSnapshot(normalized, Math.max(0.0, amount));
     }
 
-    public boolean refund(Player player, String provider, double amount) {
-        if (amount <= 0) {
-            return true;
+    public CompletableFuture<Boolean> refund(Player player, String provider, double amount, UUID id, boolean legacy) {
+        if (amount <= 0) return CompletableFuture.completedFuture(true);
+        var order = new PaymentOrder(id, player.getUniqueId(), provider, amount, legacy);
+        return recovery.compensate(order, State.PAID);
+    }
+
+    public CompletableFuture<Boolean> refundDeleted(PaymentOrder order) {
+        return recovery.compensate(order, State.REFUND);
+    }
+
+    CompletableFuture<Boolean> pointsCharged(PaymentOrder order) {
+        if (playerPointsApi == null) return CompletableFuture.failedFuture(new IllegalStateException("PlayerPoints unavailable"));
+        return Points.charged(playerPointsApi, order);
+    }
+
+    CompletableFuture<Boolean> refundNow(PaymentOrder order) {
+        if (order.vault()) {
+            return CompletableFuture.completedFuture(economy != null
+                    && economy.depositPlayer(Bukkit.getOfflinePlayer(order.player()), order.amount()).transactionSuccess());
         }
-        String normalized = provider != null ? provider.toLowerCase() : "";
-        return switch (normalized) {
-            case "playerpoints" -> {
-                if (playerPointsApi == null) {
-                    yield false;
-                }
-                int points = (int) Math.floor(amount);
-                yield points <= 0 || playerPointsApi.give(player.getUniqueId(), points);
-            }
-            case "vault" -> economy != null && economy.depositPlayer(player, amount).transactionSuccess();
-            default -> false;
-        };
+        if (!"playerpoints".equals(order.provider()) || playerPointsApi == null) return CompletableFuture.completedFuture(false);
+        return Points.refund(playerPointsApi, order.player(), order.id(), (int) order.amount(), order.legacy());
+    }
+
+    private static final class Points {
+        static CompletableFuture<Boolean> charged(PlayerPointsAPI api, PaymentOrder order) {
+            return api.getTransaction(order.id().toString()).thenApply(found -> found.isPresent()
+                    && order.player().equals(found.get().getPlayerId())
+                    && "FotiaTags".equals(found.get().getActor())
+                    && !"REFUNDED".equals(found.get().getStatus()));
+        }
+
+        static CompletableFuture<Boolean> charge(PlayerPointsAPI api, UUID player, UUID order, int amount) {
+            if (amount == 0) return CompletableFuture.completedFuture(true);
+            return api.spendAsync(player, order, amount, "Tag", "FotiaTags", true).thenApply(receipt -> true);
+        }
+
+        static CompletableFuture<Boolean> refund(PlayerPointsAPI api, UUID player, UUID order, int amount, boolean legacy) {
+            if (amount == 0) return CompletableFuture.completedFuture(true);
+            // 只有升级前的称号没有消费订单，历史扣款全部来自永久点券。
+            return (legacy ? api.commerce().giveLevelReward(player, amount, 0, order)
+                    : api.refundSpendAsync(player, order, amount, "FotiaTags")).thenApply(receipt -> true);
+        }
     }
 
     public double getVaultPrice() {

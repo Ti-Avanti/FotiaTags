@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
 
-public class SQLiteManager implements DatabaseManager {
+public class SQLiteManager extends JdbcDatabase {
 
     private final FotiaTags plugin;
     private final gg.fotia.basictool.bridge.storage.SourceEntitlements levelRewards = new gg.fotia.basictool.bridge.storage.SourceEntitlements("fotiatags_level_rewards");
@@ -48,6 +48,30 @@ public class SQLiteManager implements DatabaseManager {
             plugin.getLogger().severe("Failed to connect to SQLite database: " + e.getMessage());
             throw new IllegalStateException("SQLite database initialization failed", e);
         }
+    }
+
+    @Override
+    <T> CompletableFuture<T> submit(String error, boolean transaction, boolean retryable, Work<T> work) {
+        return CompletableFuture.supplyAsync(() -> {
+            synchronized (lock) {
+                try {
+                    if (!transaction) return work.run(connection);
+                    connection.setAutoCommit(false);
+                    try {
+                        T result = work.run(connection);
+                        connection.commit();
+                        return result;
+                    } catch (SQLException | RuntimeException failure) {
+                        connection.rollback();
+                        throw failure;
+                    } finally {
+                        connection.setAutoCommit(true);
+                    }
+                } catch (SQLException failure) {
+                    throw new CompletionException(error, failure);
+                }
+            }
+        }, executor);
     }
 
     private void createTables() throws SQLException {
@@ -87,6 +111,10 @@ public class SQLiteManager implements DatabaseManager {
         }
         migrateOrCreateCustomTagsTable();
         addMissingPlayerColumns();
+        OrderStore.initialize(connection);
+        try (var query = connection.createStatement()) {
+            query.execute("CREATE INDEX IF NOT EXISTS ft_profile_names ON fotiatags_players(LOWER(player_name),uuid)");
+        }
     }
 
     private void migrateOrCreateCustomTagsTable() throws SQLException {
@@ -226,75 +254,6 @@ public class SQLiteManager implements DatabaseManager {
     }
 
     @Override
-    public CompletableFuture<PlayerTagData> loadPlayerData(UUID uuid) {
-        return CompletableFuture.supplyAsync(() -> {
-            PlayerTagData data = new PlayerTagData(uuid);
-
-            synchronized (lock) {
-            try {
-                data.externalTags(levelRewards.active(connection, uuid));
-
-                // 加载当前称号
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "SELECT current_tag, current_gradient FROM fotiatags_players WHERE uuid = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    ResultSet rs = stmt.executeQuery();
-                    if (rs.next()) {
-                        data.setCurrentTag(rs.getString("current_tag"));
-                        data.getGradientData().setSelectedEffectUnchecked(rs.getString("current_gradient"));
-                    }
-                }
-
-                // 加载拥有的称号
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "SELECT tag_id, expire_time FROM fotiatags_owned WHERE uuid = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    ResultSet rs = stmt.executeQuery();
-                    while (rs.next()) {
-                        data.addTag(rs.getString("tag_id"), rs.getLong("expire_time"));
-                    }
-                }
-
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "SELECT effect_id, expire_time FROM fotiatags_gradient_owned WHERE uuid = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    ResultSet rs = stmt.executeQuery();
-                    while (rs.next()) {
-                        data.getGradientData().grant(rs.getString("effect_id"), rs.getLong("expire_time"));
-                    }
-                }
-
-                try (PreparedStatement stmt = connection.prepareStatement("""
-                        SELECT custom_tag_id, prefix, suffix, icon_id, particle_effect, payment_provider, purchase_price
-                        FROM fotiatags_custom_tags
-                        WHERE uuid = ?
-                        ORDER BY created_at, custom_tag_id
-                        """)) {
-                    stmt.setString(1, uuid.toString());
-                    ResultSet rs = stmt.executeQuery();
-                    while (rs.next()) {
-                        data.addCustomTag(new CustomTag(
-                                rs.getString("custom_tag_id"),
-                                rs.getString("prefix"),
-                                rs.getString("suffix"),
-                                rs.getString("icon_id"),
-                                rs.getString("particle_effect"),
-                                rs.getString("payment_provider"),
-                                rs.getDouble("purchase_price")
-                        ));
-                    }
-                }
-            } catch (SQLException e) {
-                plugin.getLogger().severe("Failed to load player data: " + e.getMessage());
-                throw new CompletionException(e);
-            }
-            }
-
-            return data;
-        }, executor);
-    }
-
-    @Override
     public CompletableFuture<java.util.Optional<UUID>> findPlayerId(String identity) {
         return CompletableFuture.supplyAsync(() -> {
             synchronized (lock) {
@@ -417,33 +376,6 @@ public class SQLiteManager implements DatabaseManager {
     }
 
     @Override
-    public CompletableFuture<Void> removePlayerTag(UUID uuid, String tagId) {
-        return CompletableFuture.runAsync(() -> {
-            synchronized (lock) {
-            try {
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "DELETE FROM fotiatags_owned WHERE uuid = ? AND tag_id = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.setString(2, tagId);
-                    stmt.executeUpdate();
-                }
-
-                // 如果删除的是当前称号，清除当前称号
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "UPDATE fotiatags_players SET current_tag = NULL WHERE uuid = ? AND current_tag = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.setString(2, tagId);
-                    stmt.executeUpdate();
-                }
-            } catch (SQLException e) {
-                plugin.getLogger().severe("Failed to remove player tag: " + e.getMessage());
-                throw new CompletionException(e);
-            }
-            }
-        }, executor);
-    }
-
-    @Override
     public CompletableFuture<Void> setSelectedTag(UUID uuid, String tagId) {
         return CompletableFuture.runAsync(() -> {
             synchronized (lock) {
@@ -464,23 +396,6 @@ public class SQLiteManager implements DatabaseManager {
                 plugin.getLogger().severe("Failed to set selected tag: " + e.getMessage());
                 throw new CompletionException(e);
             }
-            }
-        }, executor);
-    }
-
-    @Override
-    public CompletableFuture<Void> grantGradientEffect(UUID uuid, String effectId, long expireTime) {
-        return CompletableFuture.runAsync(() -> {
-            synchronized (lock) {
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "INSERT OR REPLACE INTO fotiatags_gradient_owned (uuid, effect_id, expire_time) VALUES (?, ?, ?)")) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.setString(2, effectId);
-                    stmt.setLong(3, expireTime);
-                    stmt.executeUpdate();
-                } catch (SQLException e) {
-                    throw new CompletionException(e);
-                }
             }
         }, executor);
     }
@@ -540,49 +455,6 @@ public class SQLiteManager implements DatabaseManager {
     }
 
     @Override
-    public CompletableFuture<Void> saveCustomTag(UUID uuid, CustomTag customTag) {
-        return CompletableFuture.runAsync(() -> {
-            synchronized (lock) {
-            try {
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "INSERT OR IGNORE INTO fotiatags_players (uuid) VALUES (?)")) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.executeUpdate();
-                }
-
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        """
-                        INSERT INTO fotiatags_custom_tags
-                            (uuid, custom_tag_id, prefix, suffix, icon_id, particle_effect, payment_provider, purchase_price, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                        ON CONFLICT(uuid, custom_tag_id) DO UPDATE SET
-                            prefix = excluded.prefix,
-                            suffix = excluded.suffix,
-                            icon_id = excluded.icon_id,
-                            particle_effect = excluded.particle_effect,
-                            payment_provider = excluded.payment_provider,
-                            purchase_price = excluded.purchase_price,
-                            updated_at = CURRENT_TIMESTAMP
-                        """)) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.setString(2, customTag.getId());
-                    stmt.setString(3, customTag.getPrefix());
-                    stmt.setString(4, customTag.getSuffix());
-                    stmt.setString(5, customTag.getIconId());
-                    stmt.setString(6, customTag.getParticleEffect());
-                    stmt.setString(7, customTag.getPaymentProvider());
-                    stmt.setDouble(8, customTag.getPurchasePrice());
-                    stmt.executeUpdate();
-                }
-            } catch (SQLException e) {
-                plugin.getLogger().severe("Failed to save custom tag: " + e.getMessage());
-                throw new CompletionException(e);
-            }
-            }
-        }, executor);
-    }
-
-    @Override
     public CompletableFuture<Void> deleteCustomTag(UUID uuid) {
         return CompletableFuture.runAsync(() -> {
             synchronized (lock) {
@@ -600,49 +472,6 @@ public class SQLiteManager implements DatabaseManager {
                         "UPDATE fotiatags_players SET current_tag = NULL, updated_at = CURRENT_TIMESTAMP WHERE uuid = ? AND (current_tag = ? OR current_tag LIKE 'custom:%')")) {
                     stmt.setString(1, uuid.toString());
                     stmt.setString(2, TagManager.CUSTOM_TAG_ID);
-                    stmt.executeUpdate();
-                }
-                connection.commit();
-            } catch (SQLException e) {
-                try {
-                    connection.rollback();
-                } catch (SQLException rollbackException) {
-                    e.addSuppressed(rollbackException);
-                }
-                plugin.getLogger().severe("Failed to delete custom tag: " + e.getMessage());
-                throw new CompletionException(e);
-            } finally {
-                try {
-                    connection.setAutoCommit(autoCommit);
-                } catch (SQLException restoreException) {
-                    plugin.getLogger().severe("Failed to restore SQLite auto-commit: " + restoreException.getMessage());
-                }
-            }
-            }
-        }, executor);
-    }
-
-    @Override
-    public CompletableFuture<Void> deleteCustomTag(UUID uuid, String customTagId) {
-        return CompletableFuture.runAsync(() -> {
-            synchronized (lock) {
-            boolean autoCommit = true;
-            try {
-                autoCommit = connection.getAutoCommit();
-                connection.setAutoCommit(false);
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "DELETE FROM fotiatags_custom_tags WHERE uuid = ? AND custom_tag_id = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.setString(2, customTagId);
-                    if (stmt.executeUpdate() == 0) {
-                        throw new SQLException("Custom tag does not exist: " + customTagId);
-                    }
-                }
-
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "UPDATE fotiatags_players SET current_tag = NULL, updated_at = CURRENT_TIMESTAMP WHERE uuid = ? AND current_tag = ?")) {
-                    stmt.setString(1, uuid.toString());
-                    stmt.setString(2, customTagId);
                     stmt.executeUpdate();
                 }
                 connection.commit();
@@ -685,46 +514,6 @@ public class SQLiteManager implements DatabaseManager {
                 }
             } catch (SQLException e) {
                 plugin.getLogger().severe("Failed to save player profile: " + e.getMessage());
-                throw new CompletionException(e);
-            }
-            }
-        }, executor);
-    }
-
-    @Override
-    public CompletableFuture<List<PlayerProfile>> loadPlayerProfiles() {
-        return CompletableFuture.supplyAsync(() -> {
-            synchronized (lock) {
-            try {
-                List<PlayerProfile> profiles = new ArrayList<>();
-                try (PreparedStatement stmt = connection.prepareStatement("""
-                        SELECT p.uuid,
-                               p.player_name,
-                               p.current_tag,
-                                COUNT(DISTINCT o.tag_id) AS owned_count,
-                                CASE WHEN COUNT(c.custom_tag_id) = 0 THEN 0 ELSE 1 END AS has_custom
-                        FROM fotiatags_players p
-                        LEFT JOIN fotiatags_owned o
-                               ON o.uuid = p.uuid AND (o.expire_time = -1 OR o.expire_time > ?)
-                        LEFT JOIN fotiatags_custom_tags c ON c.uuid = p.uuid
-                        GROUP BY p.uuid, p.player_name, p.current_tag
-                        ORDER BY LOWER(COALESCE(p.player_name, p.uuid))
-                        """)) {
-                    stmt.setLong(1, System.currentTimeMillis());
-                    ResultSet rs = stmt.executeQuery();
-                    while (rs.next()) {
-                        profiles.add(new PlayerProfile(
-                                UUID.fromString(rs.getString("uuid")),
-                                rs.getString("player_name"),
-                                rs.getString("current_tag"),
-                                rs.getInt("owned_count"),
-                                rs.getInt("has_custom") == 1
-                        ));
-                    }
-                }
-                return profiles;
-            } catch (SQLException e) {
-                plugin.getLogger().severe("Failed to load player profiles: " + e.getMessage());
                 throw new CompletionException(e);
             }
             }

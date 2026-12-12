@@ -23,34 +23,27 @@ public final class GradientPurchaseTransaction {
             Supplier<CompletableFuture<Void>> persist,
             Executor completionExecutor
     ) {
-        if (alreadyOwned) {
-            return CompletableFuture.completedFuture(GradientPurchaseResult.ALREADY_OWNED);
-        }
-        if (!payment.available()) {
-            return CompletableFuture.completedFuture(GradientPurchaseResult.PAYMENT_UNAVAILABLE);
-        }
-        if (!payment.hasEnough()) {
-            return CompletableFuture.completedFuture(GradientPurchaseResult.INSUFFICIENT_FUNDS);
-        }
-        if (!payment.withdraw()) {
-            return CompletableFuture.completedFuture(GradientPurchaseResult.WITHDRAW_FAILED);
-        }
-
-        CompletableFuture<Void> write;
-        try {
-            write = persist.get();
-        } catch (RuntimeException e) {
-            return CompletableFuture.supplyAsync(() -> refundFailure(payment), completionExecutor);
-        }
-
-        return write.handleAsync((ignored, throwable) -> throwable == null
-                ? GradientPurchaseResult.SUCCESS
-                : refundFailure(payment), completionExecutor);
+        return executeAsync(alreadyOwned, payment.available(), () -> payment.hasEnough(),
+                () -> CompletableFuture.completedFuture(payment.withdraw()),
+                () -> CompletableFuture.completedFuture(payment.refund()), persist, completionExecutor);
     }
 
-    private static GradientPurchaseResult refundFailure(GradientPaymentOperations payment) {
-        return payment.refund()
-                ? GradientPurchaseResult.PERSIST_FAILED_REFUNDED
-                : GradientPurchaseResult.PERSIST_FAILED_REFUND_FAILED;
+    static CompletableFuture<GradientPurchaseResult> executeAsync(boolean alreadyOwned, boolean available,
+            java.util.function.BooleanSupplier enough, Supplier<CompletableFuture<Boolean>> charge,
+            Supplier<CompletableFuture<Boolean>> refund, Supplier<CompletableFuture<Void>> persist, Executor main) {
+        if (alreadyOwned) return CompletableFuture.completedFuture(GradientPurchaseResult.ALREADY_OWNED);
+        if (!available) return CompletableFuture.completedFuture(GradientPurchaseResult.PAYMENT_UNAVAILABLE);
+        if (!enough.getAsBoolean()) return CompletableFuture.completedFuture(GradientPurchaseResult.INSUFFICIENT_FUNDS);
+        return charge.get().thenCompose(paid -> {
+            if (!paid) return CompletableFuture.completedFuture(GradientPurchaseResult.WITHDRAW_FAILED);
+            CompletableFuture<Void> write;
+            try { write = persist.get(); }
+            catch (RuntimeException failure) { write = CompletableFuture.failedFuture(failure); }
+            return write.handleAsync((ignored, failure) -> {
+                if (failure == null) return CompletableFuture.completedFuture(GradientPurchaseResult.SUCCESS);
+                return refund.get().handle((ok, error) -> error == null && Boolean.TRUE.equals(ok)
+                        ? GradientPurchaseResult.PERSIST_FAILED_REFUNDED : GradientPurchaseResult.PERSIST_FAILED_REFUND_FAILED);
+            }, main).thenCompose(result -> result);
+        });
     }
 }

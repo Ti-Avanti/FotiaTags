@@ -1,6 +1,7 @@
 package gg.fotia.tags.tag;
 
 import gg.fotia.tags.FotiaTags;
+import gg.fotia.tags.storage.PaymentOrder;
 import gg.fotia.tags.util.AsyncCommit;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -28,6 +29,9 @@ public class TagManager implements Listener {
     private final Map<UUID, PlayerTagData> playerDataCache = new ConcurrentHashMap<>();
     private final Map<UUID, Integer> pendingWriteCounts = new ConcurrentHashMap<>();
     private final Set<UUID> failedPlayerWrites = ConcurrentHashMap.newKeySet();
+    private final PlayerRefreshQueue refreshes;
+    private final Set<Expiry> expiring = new HashSet<>();
+    private record Expiry(UUID player, String tag, long deadline) {}
     private String defaultTag;
     private BukkitTask expireTask;
     private int expireTaskInterval = -1;
@@ -36,10 +40,12 @@ public class TagManager implements Listener {
 
     public TagManager(FotiaTags plugin) {
         this.plugin = plugin;
+        refreshes = new PlayerRefreshQueue(plugin, this::applyLoaded);
         Bukkit.getPluginManager().registerEvents(this, plugin);
     }
 
     public void loadTags() {
+        refreshes.reload();
         tags.clear();
 
         ConfigurationSection tagsSection = plugin.getConfigManager().getTagsConfig().getConfigurationSection("tags");
@@ -107,11 +113,7 @@ public class TagManager implements Listener {
     private void startSyncTask(int interval) {
         stopSyncTask();
         syncTaskInterval = interval;
-        syncTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                refreshPlayerData(player.getUniqueId());
-            }
-        }, interval * 20L, interval * 20L);
+        syncTask = Bukkit.getScheduler().runTaskTimer(plugin, refreshes::syncOnline, interval * 20L, interval * 20L);
     }
 
     private void stopSyncTask() {
@@ -133,34 +135,31 @@ public class TagManager implements Listener {
     }
 
     public void loadPlayer(Player player) {
+        if (plugin.getPlayerTagAdminManager() != null) plugin.getPlayerTagAdminManager().invalidateProfiles();
         plugin.getDatabaseManager().savePlayerProfile(player.getUniqueId(), player.getName());
         refreshPlayerData(player.getUniqueId());
     }
 
     public void refreshPlayerData(UUID uuid) {
-        plugin.getDatabaseManager().loadPlayerData(uuid)
-                .thenAccept(data -> {
-                    runSyncIfEnabled(() -> {
-                        Player onlinePlayer = Bukkit.getPlayer(uuid);
-                        if (onlinePlayer == null || !onlinePlayer.isOnline()) {
-                            return;
-                        }
-                        if (pendingWriteCounts.containsKey(uuid)) {
-                            return;
-                        }
-                        playerDataCache.put(uuid, data);
-                        checkExpiredTags(uuid);
-                        refreshPlayerDisplay(uuid);
-                    });
-                })
-                .exceptionally(throwable -> {
-                    plugin.getLogger().severe("Failed to load player tag data: " + throwable.getMessage());
-                    return null;
-                });
+        refreshes.request(uuid);
+    }
+
+    private void applyLoaded(UUID uuid, PlayerTagData data) {
+        if (pendingWriteCounts.containsKey(uuid)) return;
+        if (!data.sameContent(playerDataCache.get(uuid))) {
+            playerDataCache.put(uuid, data);
+            refreshPlayerDisplay(uuid);
+            refreshPlayerParticle(uuid);
+        }
+        checkExpiredTags(uuid);
     }
 
     public void unloadPlayer(Player player) {
-        playerDataCache.remove(player.getUniqueId());
+        UUID id = player.getUniqueId();
+        refreshes.forget(id);
+        playerDataCache.remove(id);
+        plugin.getParticleManager().forget(id);
+        plugin.getGradientManager().forget(id);
     }
 
     public PlayerTagData getPlayerData(UUID uuid) {
@@ -168,54 +167,28 @@ public class TagManager implements Listener {
     }
 
     public void giveTag(UUID uuid, String tagId, long duration) {
-        long expireTime;
-        if (duration == -1) {
-            expireTime = -1;
-        } else {
-            try {
-                expireTime = Math.addExact(System.currentTimeMillis(), duration);
-            } catch (ArithmeticException e) {
-                plugin.getLogger().warning("Invalid tag duration overflow: " + uuid + " " + tagId);
-                return;
-            }
-        }
-        PlayerTagData data = playerDataCache.get(uuid);
-        if (data != null) {
-            data.addTag(tagId, expireTime);
-            trackPlayerWrite(uuid, () -> plugin.getDatabaseManager().addPlayerTag(uuid, tagId, expireTime));
-            refreshPlayerDisplay(uuid);
-            refreshPlayerParticle(uuid);
-            return;
-        }
+        giveTagAsync(uuid, tagId, duration);
+    }
 
-        plugin.getDatabaseManager().addPlayerTag(uuid, tagId, expireTime).thenRun(() -> runSyncIfEnabled(() -> {
-            PlayerTagData currentData = playerDataCache.get(uuid);
-            if (currentData != null) {
-                currentData.addTag(tagId, expireTime);
+    public CompletableFuture<Void> giveTagAsync(UUID uuid, String tagId, long duration) {
+        long expiry;
+        try {
+            expiry = duration == -1 ? -1 : Math.addExact(System.currentTimeMillis(), duration);
+        } catch (ArithmeticException overflow) {
+            return CompletableFuture.failedFuture(overflow);
+        }
+        return AsyncCommit.after(plugin.getDatabaseManager().addPlayerTag(uuid, tagId, expiry), this::executeSync, () -> {
+            PlayerTagData data = playerDataCache.get(uuid);
+            if (data != null) {
+                data.addTag(tagId, expiry);
                 refreshPlayerDisplay(uuid);
                 refreshPlayerParticle(uuid);
             }
-        }));
+        });
     }
 
     public void removeTag(UUID uuid, String tagId) {
-        PlayerTagData data = playerDataCache.get(uuid);
-        if (data != null) {
-            data.removeTag(tagId);
-            trackPlayerWrite(uuid, () -> plugin.getDatabaseManager().removePlayerTag(uuid, tagId));
-            refreshPlayerDisplay(uuid);
-            refreshPlayerParticle(uuid);
-            return;
-        }
-
-        plugin.getDatabaseManager().removePlayerTag(uuid, tagId).thenRun(() -> runSyncIfEnabled(() -> {
-            PlayerTagData currentData = playerDataCache.get(uuid);
-            if (currentData != null) {
-                currentData.removeTag(tagId);
-                refreshPlayerDisplay(uuid);
-                refreshPlayerParticle(uuid);
-            }
-        }));
+        removeTagAsync(uuid, tagId);
     }
 
     public void setCurrentTag(UUID uuid, String tagId) {
@@ -392,24 +365,30 @@ public class TagManager implements Listener {
         PlayerTagData data = playerDataCache.get(uuid);
         if (data == null) return;
 
-        List<String> expiredTags = data.checkAndRemoveExpiredTags();
-        for (String tagId : expiredTags) {
-            trackPlayerWrite(uuid, () -> plugin.getDatabaseManager().removePlayerTag(uuid, tagId));
-
-            Player player = Bukkit.getPlayer(uuid);
-            if (player != null) {
-                plugin.getMessageManager().send(player, "your-tag-expired", "tag", getTagDisplayName(tagId));
-            }
-        }
-
-        if (data.getCurrentTag() == null && !expiredTags.isEmpty()) {
-            trackPlayerWrite(uuid, () -> plugin.getDatabaseManager().setSelectedTag(uuid, null));
-        }
-
-        if (!expiredTags.isEmpty()) {
-            refreshPlayerDisplay(uuid);
-            refreshPlayerParticle(uuid);
-        }
+        long now = System.currentTimeMillis();
+        if (data.hasExpiredReward(now)) refreshPlayerData(uuid);
+        data.getOwnedTags().forEach((tag, deadline) -> {
+            if (deadline == -1 || deadline > now) return;
+            var key = new Expiry(uuid, tag, deadline);
+            if (!expiring.add(key)) return;
+            plugin.getDatabaseManager().expireTag(uuid, tag, deadline).whenComplete((result, failure) ->
+                    runSyncIfEnabled(() -> {
+                        expiring.remove(key);
+                        if (failure != null) {
+                            plugin.getLogger().warning("Failed to expire " + key + ": " + failure);
+                            return;
+                        }
+                        Player player = Bukkit.getPlayer(uuid);
+                        if (player == null) return;
+                        PlayerTagData current = playerDataCache.get(uuid);
+                        if (result == gg.fotia.tags.storage.DatabaseManager.ExpiryResult.REMOVED
+                                && current != null && !current.hasTag(tag)
+                                && Objects.equals(current.getOwnedTags().get(tag), deadline)) {
+                            plugin.getMessageManager().send(player, "your-tag-expired", "tag", getTagDisplayName(tag));
+                        }
+                        refreshPlayerData(uuid);
+                    }));
+        });
     }
 
     public Tag getTag(String tagId) {
@@ -528,7 +507,11 @@ public class TagManager implements Listener {
     }
 
     public CompletableFuture<Void> removeCustomTagAsync(UUID uuid, String customTagId) {
-        return AsyncCommit.after(plugin.getDatabaseManager().deleteCustomTag(uuid, customTagId), this::executeSync, () -> {
+        return removeCustomTagAsync(uuid, customTagId, null);
+    }
+
+    public CompletableFuture<Void> removeCustomTagAsync(UUID uuid, String customTagId, PaymentOrder refund) {
+        return AsyncCommit.after(plugin.getDatabaseManager().orders().deleteTag(uuid, customTagId, refund), this::executeSync, () -> {
             PlayerTagData data = playerDataCache.get(uuid);
             if (data != null) {
                 data.removeCustomTag(customTagId);
@@ -545,12 +528,22 @@ public class TagManager implements Listener {
         }
         stopSyncTask();
 
+        refreshes.close();
+        expiring.clear();
         playerDataCache.clear();
         pendingWriteCounts.clear();
         failedPlayerWrites.clear();
     }
 
+    public void publishSnapshot(UUID uuid) {
+        if (playerDataCache.containsKey(uuid)) refreshes.invalidate(uuid);
+        if (plugin.getTargetTagService() != null) plugin.getTargetTagService().publish(uuid);
+    }
+
     private void refreshPlayerDisplay(UUID uuid) {
+        if (plugin.getPlayerTagAdminManager() != null) plugin.getPlayerTagAdminManager().invalidateProfiles();
+        publishSnapshot(uuid);
+        if (plugin.getGradientManager() != null) plugin.getGradientManager().track(uuid);
         if (plugin.getPlayerDisplayManager() != null) {
             plugin.getPlayerDisplayManager().refreshPlayer(uuid);
         }

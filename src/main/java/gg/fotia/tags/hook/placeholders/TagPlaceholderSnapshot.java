@@ -24,7 +24,7 @@ record TagPlaceholderSnapshot(UUID uuid, boolean online, boolean hidden, Values 
         if (field.equals("count")) {
             return Long.toString(ownedExpiries.stream().filter(expiry -> expiry == -1 || expiry > now).count());
         }
-        if (hidden && !gg.fotia.basictool.bridge.PaperNickBridge.displaysDecorations(uuid)) return "";
+        if (hidden) return "";
         Values display = selectedExpires != -1 && now >= selectedExpires ? fallback : selected;
         String text = switch (field) {
             case "prefix" -> render(display, display.prefix(), true, now);

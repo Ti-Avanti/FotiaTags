@@ -43,7 +43,8 @@ final class TargetTagSnapshotFactory {
         var effect = plugin.getGradientManager().isEnabled() ? plugin.getGradientManager().getEffect(effectId) : null;
         var config = plugin.getConfigManager().getConfig();
         return new TagPlaceholderSnapshot(data.getUuid(), online,
-                PaperNickBridge.active("FotiaTags", data.getUuid()), selected, fallback, expires,
+                PaperNickBridge.active("FotiaTags", data.getUuid()) && !PaperNickBridge.displaysDecorations(data.getUuid()),
+                selected, fallback, expires,
                 data.getValidTags().stream().map(data::getTagExpireTime).toList(), effect,
                 data.getGradientData().expireTime(effectId),
                 config.getBoolean("custom-tags.display-wrapper.enabled", true),

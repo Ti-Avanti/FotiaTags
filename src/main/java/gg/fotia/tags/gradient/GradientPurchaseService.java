@@ -39,39 +39,23 @@ public class GradientPurchaseService {
         }
         PaymentManager.PaymentSnapshot snapshot = plugin.getPaymentManager()
                 .createSnapshot(purchase.provider(), purchase.price());
-        GradientPaymentOperations payment = new GradientPaymentOperations() {
-            @Override
-            public boolean available() {
-                return plugin.getPaymentManager().isAvailable(snapshot);
-            }
-
-            @Override
-            public boolean hasEnough() {
-                return plugin.getPaymentManager().hasEnough(player, snapshot);
-            }
-
-            @Override
-            public boolean withdraw() {
-                return plugin.getPaymentManager().withdraw(player, snapshot);
-            }
-
-            @Override
-            public boolean refund() {
-                return plugin.getPaymentManager().refund(player, snapshot.provider(), snapshot.amount());
-            }
-        };
-
-        GradientPurchaseTransaction.execute(
+        UUID order = UUID.randomUUID();
+        var payments = plugin.getPaymentManager();
+        GradientPurchaseTransaction.executeAsync(
                         plugin.getGradientManager().owns(uuid, effect.id()),
-                        payment,
-                        () -> plugin.getDatabaseManager().grantGradientEffect(uuid, effect.id(), expireTime),
+                        payments.isAvailable(snapshot),
+                        () -> payments.hasEnough(player, snapshot),
+                        () -> payments.charge(player, snapshot, order),
+                        () -> payments.refund(player, snapshot.provider(), snapshot.amount(), order, false),
+                        () -> plugin.getDatabaseManager().orders().deliverEffect(
+                                snapshot.amount() == 0 ? null : order, uuid, effect.id(), expireTime),
                         task -> Bukkit.getScheduler().runTask(plugin, task)
                 )
                 .whenComplete((result, throwable) -> Bukkit.getScheduler().runTask(plugin, () -> {
                     try {
                         GradientPurchaseResult finalResult = throwable == null
                                 ? result
-                                : GradientPurchaseResult.PERSIST_FAILED_REFUNDED;
+                                : GradientPurchaseResult.WITHDRAW_FAILED;
                         if (finalResult == GradientPurchaseResult.SUCCESS) {
                             plugin.getGradientManager().applyPersistedEffect(uuid, effect.id(), expireTime);
                         }

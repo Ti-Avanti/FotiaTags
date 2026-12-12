@@ -49,6 +49,18 @@ final class MySqlSchema {
         }
         migrateOrCreateCustomTagsTable();
         addMissingPlayerColumns();
+        OrderStore.initialize(connection);
+        addColumnIfMissing("fotiatags_players", "player_name_key", "VARCHAR(16) GENERATED ALWAYS AS (LOWER(player_name)) VIRTUAL");
+        try (var query = connection.createStatement();
+             var rows = query.executeQuery("SHOW INDEX FROM fotiatags_players WHERE Key_name='ft_profile_names'")) {
+            if (!rows.next()) {
+                try (var ddl = connection.createStatement()) {
+                    ddl.execute("CREATE INDEX ft_profile_names ON fotiatags_players(player_name_key,uuid)");
+                } catch (SQLException failure) {
+                    if (failure.getErrorCode() != 1061) throw failure;
+                }
+            }
+        }
     }
 
     private void migrateOrCreateCustomTagsTable() throws SQLException {

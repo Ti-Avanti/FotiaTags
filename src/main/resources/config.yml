@@ -32,6 +32,14 @@ settings:
   expire-check-interval: 60
   # MySQL跨服数据同步间隔（秒），仅database.type为mysql时生效，0表示关闭
   cross-server-sync-interval: 60
+  # 同一批最多读取的玩家人数（1-128），前一批完成后再读取下一批
+  sync-batch-size: 32
+  # 管理员玩家列表的分页缓存时间（秒，0 关闭，最大 30 秒）
+  admin-page-cache-seconds: 3
+  # 启动后检查未结订单的间隔（秒，最少 5 秒）
+  order-recovery-interval: 60
+  # 等待其他服务器完成交付的时间（秒，最少 30 秒），超时后尝试补偿
+  order-recovery-grace: 120
 
 # 通用目标玩家 PAPI；原有不带目标的变量保持不变。
 # 示例：%fotiatags_prefix_Steve% 或 %fotiatags_prefix_玩家UUID%
